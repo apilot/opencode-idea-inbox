@@ -35,6 +35,8 @@ const toolCtx = {
   id: "call_test" as ToolContext["id"],
   signal: new AbortController().signal,
   progress: async () => {},
+  // 2.4.3+: context.tool.call — вызов других тулов; в тестах не используется
+  tool: { call: () => { throw new Error("tool.call не используется в тестах") } } as unknown as ToolContext["tool"],
 } satisfies ToolContext
 
 /** V2-тулы отвечают Result{content}, а не строкой. */
