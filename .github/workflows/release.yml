@@ -51,7 +51,22 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            opencode v2 plugin API port. Requires opencode >= 2.0.20.
+            opencode v2 plugin API port. Requires opencode >= 2.4.5.
+
+            What's new in 0.7.0:
+
+            - Aligned with the opencode 2.5.0 plugin API — the host floor is
+              opencode >= 2.4.5
+            - **Breaking:** the `idea_update` tool no longer accepts `status`:
+              it edits an idea's text only. Statuses are set by the plugin,
+              never by the model
+            - Zero-token statuses: `/ideas run <id>`, `/ideas start <id>`,
+              `/ideas done [id]` and `/ideas documented <id>` are handled by
+              plugin code, without a model round-trip
+            - Idea preview on `<space>` in the backlog picker and in the
+              removal mode: the full text in a wide scrollable window
+
+            Under the hood:
 
             - Server: `Plugin.define({ id, setup(ctx) })` entrypoint, tools via
               `ctx.tool.transform`, session settle via `ctx.event.subscribe`,
@@ -63,8 +78,8 @@ jobs:
               `ctx.ui.slot({ append: "sidebar.content" })`, theme tokens from
               `ctx.theme`
             - Local-path installs: root `server.ts` / `index.ts` / `tui.ts`
-              re-exports (v2.0.20 ignores package.json exports for local dirs)
+              re-exports
             - Install with the v2 `plugins` key (single entry loads both server
               and TUI parts); see README for details
-            - Test suite fully ported to the v2 API (`bun test`, 77 tests)
+            - Test suite runs on the v2 API (`bun test`, 136 tests)
             - Store format unchanged — existing ideas.db data keeps working
