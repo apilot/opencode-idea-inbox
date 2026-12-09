@@ -219,10 +219,11 @@ describe("setup", () => {
 describe("подписка на шину", () => {
   test("фильтр types — ровно те типы событий, которые обрабатывает цикл (K8)", async () => {
     // Arrange — типы берутся из исходника цикла, а не из константы плагина:
-    // новая ветка `event.type === "…"` без записи в фильтр роняет сторож
+    // новая ветка `event.type === "…"` без записи в фильтр роняет сторож.
+    // Пробелы вокруг === не значимы: форматтер не должен ронять сторож.
     const worktree = await root()
     const source = await fs.readFile(new URL("../src/server/index.ts", import.meta.url), "utf8")
-    const handled = [...source.matchAll(/event\.type === "([a-z.]+)"/g)].map((match) => match[1]!)
+    const handled = [...source.matchAll(/event\.type\s*===\s*"([a-z.]+)"/g)].map((match) => match[1]!)
 
     // Act
     const h = await harness(worktree)
