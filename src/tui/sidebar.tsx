@@ -5,9 +5,23 @@ import type { Plugin } from "@opencode/plugin/tui"
 import * as store from "../store.js"
 import { glyph, trim, type Idea, type IdeaStatus } from "../types.js"
 import { BUILD, create as createDiag } from "./diag.js"
+import type { Root } from "./root.js"
 
 const LIMIT = 36
 const POLL_MS = 2000
+/** Строки-состояния кадра под заголовком; непустой список — без строки. */
+const WAITING = "waiting for the project root…"
+const UNAVAILABLE = "list unavailable — retrying"
+const EMPTY = "empty — leader+z to capture an idea"
+/** Состояние кадра: ключ стора ещё не известен; чтение упало; список прочитан (возможно, пустой). */
+type View = { state: "waiting" } | { state: "failed" } | { state: "loaded"; ideas: Idea[] }
+/** События выполнения сессии: старт миссии и три её исхода — успех, прерывание, ошибка. */
+const EXECUTION_EVENTS = [
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.interrupted",
+  "session.execution.failed",
+] as const
 
 function color(status: IdeaStatus, theme: Plugin.Context["theme"]): RGBA {
   switch (status) {
@@ -23,23 +37,27 @@ function color(status: IdeaStatus, theme: Plugin.Context["theme"]): RGBA {
 }
 
 /**
- * Сайдбар: живой список активых идей в слоте sidebar.content.
- * SQLite в WAL-режиме читается напрямую; обновление — короткий poll
- * (ловит записи агента из любой сессии) + событие session.idle.
+ * Сайдбар: живой список активных идей в слоте sidebar.content.
+ * SQLite в WAL-режиме читается напрямую; обновление — события выполнения
+ * сессии (старт и исходы миссии) + короткий poll-страховка (ловит записи
+ * агента из любой сессии).
  *
  * Реактивное состояние — ctx.storage.memory (стор хоста): чтения внутри
  * JSX-функций трекаются эффектами того же экземпляра solid, что и рендер.
+ * Кадр различает состояния: корень ещё не известен, сбой чтения базы
+ * («list unavailable» — сбой не маскируется под пусто), пусто, список.
  * opts.pollMs переопределяется в тестах.
  */
-export function register(
-  ctx: Plugin.Context,
-  root: () => string | undefined,
-  opts: { pollMs?: number } = {},
-): () => void {
+export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: number } = {}): () => void {
   const diag = createDiag(root)
   diag.log("sb.register", { build: BUILD })
-  const [state, setState] = ctx.storage.memory("idea-inbox.sidebar", { initial: { ideas: [] as Idea[] } })
-  const ideas = (): Idea[] => state.ideas
+  const [state, setState] = ctx.storage.memory("idea-inbox.sidebar", { initial: { view: { state: "waiting" } as View } })
+  const view = (): View => state.view
+  /** Прочитанный список; до прочтения и после сбоя — пуст (кадр поясняет состояние строкой). */
+  const ideas = (): Idea[] => {
+    const current = view()
+    return current.state === "loaded" ? current.ideas : []
+  }
 
   // Диагностика живости: счётчик успешных чтений (раз в 30 — строка в лог)
   // и дешёвый снапшот id:status — post-mortem видно, что сайдбар реально
@@ -60,21 +78,31 @@ export function register(
       }
       if (refreshes % 30 === 0) diag.log("sb.alive", { count: next.length })
       setState((draft) => {
-        draft.ideas = next
+        draft.view = { state: "loaded", ideas: next }
       })
     } catch (error) {
       diag.log("sb.error", { message: String(error) })
       setState((draft) => {
-        draft.ideas = []
+        draft.view = { state: "failed" }
       })
     }
   }
 
-  // Короткий poll ловит записи агента из любой сессии (тулы idea_*),
-  // событие session.idle — момент завершения фоновой работы.
-  // opts.pollMs переопределяется в тестах.
+  // События выполнения меняют статус идеи фоновой миссии (серверная часть):
+  // успешный ход без бегущих субагентов → done; прерывание (кроме причины
+  // superseded — ход заменён новым, работа продолжается) или сбой → назад в
+  // pending; сессия удалена → pending. pending → in_progress ставит отправка
+  // миссии. Сайдбар перерисовывается в момент перехода.
+  // session.idle не годится: на opencode 2.5.0 он объявлен в типах, но его
+  // никто не публикует. Poll остаётся страховкой: ловит записи агента из любой
+  // сессии (тулы idea_*). opts.pollMs переопределяется в тестах.
+  // Первый кадр — сразу: без этого сайдбар рисует «empty» до первого тика.
+  refresh()
   const timer = setInterval(refresh, opts.pollMs ?? POLL_MS)
-  const offIdle = ctx.data.on("session.idle", refresh)
+  const offs = EXECUTION_EVENTS.map((type) => ctx.data.on(type, refresh))
+  // Корень стал известен (хост ответил) или сменился — кадр обновляется
+  // сразу, не дожидаясь тика опроса.
+  const offRoot = root.subscribe(refresh)
 
   const unregister = ctx.ui.slot({
     append: "sidebar.content",
@@ -91,9 +119,9 @@ export function register(
       return (
         <box>
           <text fg={theme.text.base}>{() => `Idea Inbox (${ideas().length})`}</text>
-          {() => ideas().length === 0 && (
-            <text fg={theme.text.muted}>empty — leader+z to capture an idea</text>
-          )}
+          {() => view().state === "waiting" && <text fg={theme.text.muted}>{WAITING}</text>}
+          {() => view().state === "failed" && <text fg={theme.text.feedback.error.base}>{UNAVAILABLE}</text>}
+          {() => view().state === "loaded" && ideas().length === 0 && <text fg={theme.text.muted}>{EMPTY}</text>}
           {() =>
             ideas()
               .slice(0, LIMIT)
@@ -113,7 +141,8 @@ export function register(
 
   return () => {
     diag.log("sb.unregister", {})
-    offIdle()
+    offRoot()
+    offs.forEach((off) => off())
     clearInterval(timer)
     try {
       unregister()

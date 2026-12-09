@@ -5,7 +5,9 @@ import path from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import type { Info, Result, ToolContext } from "@opencode/plugin/promise/tool"
 import { create } from "../src/server/tools.js"
+import { mission } from "../src/server/mission.js"
 import * as store from "../src/store.js"
+import type { Idea } from "../src/types.js"
 
 /** V2 create() возвращает массив — доступ к тулу по имени. */
 const tool = (tools: Info[], name: string): Info => {
@@ -188,6 +190,17 @@ describe("idea_list", () => {
     expect(out).toContain("выполнено")
     expect(out).not.toContain("ждёт")
   })
+
+  test("status schema declares the allowed values for the model (enum)", () => {
+    const tools = build("/unused", fakeSession("ses_x"))
+    const schema = tool(tools, "idea_list").input as { properties: Record<string, unknown> }
+
+    // Тот же список, что проверяет guard: модель видит допустимые значения до вызова
+    expect(schema.properties.status).toMatchObject({
+      type: "string",
+      enum: ["pending", "in_progress", "done", "documented"],
+    })
+  })
 })
 
 describe("idea_update", () => {
@@ -347,5 +360,200 @@ describe("idea_start", () => {
     expect(out).toContain("возвращена в pending")
     expect(store.find(worktree, idea.id)?.status).toBe("pending")
     expect(store.find(worktree, idea.id)?.sessionID).toBeNull()
+  })
+
+  test("store failure is reported as a start failure, not blamed on the store", async () => {
+    // Arrange — стор недоступен, API сессий при этом ни при чём
+    const list = create(badRoot, fakeSession("ses_bg_1").ctx, new Set<string>())
+
+    // Act
+    const out = text(await tool(list, "idea_start").execute({ id: "idea_x" }, toolCtx))
+
+    // Assert — путь запуска покрывает и стор, и хост: заголовок нейтральный
+    expect(out).toContain("Ошибка запуска idea-inbox")
+    expect(out).not.toContain("Ошибка хранилища")
+  })
+})
+
+describe("argument guard", () => {
+  const names = ["idea_add", "idea_list", "idea_update", "idea_start"] as const
+
+  /** Стор с одной идеей и счётчиком обращений к корню: отказ не должен дойти ни до стора, ни до сессии. */
+  async function rig() {
+    const worktree = await root()
+    const idea = store.add(worktree, "идея, которую отказ не тронет")
+    const spy = fakeSession("ses_bg_1")
+    const state = { rootCalls: 0 }
+    const tools = create(
+      () => {
+        state.rootCalls += 1
+        return worktree
+      },
+      spy.ctx,
+      spy.background,
+    )
+    const untouched = () => {
+      expect(state.rootCalls).toBe(0)
+      expect(store.active(worktree)).toEqual([idea])
+      expect(spy.created.value).toBeUndefined()
+    }
+    return { tools, untouched }
+  }
+
+  const refused = async (tools: Info[], name: string, raw: unknown): Promise<string> => {
+    const out = text(await tool(tools, name).execute(raw, toolCtx))
+    expect(out).toContain("Ошибка")
+    return out
+  }
+
+  for (const name of names) {
+    test(`${name}: null and non-object input is refused before the store`, async () => {
+      const { tools, untouched } = await rig()
+      const notObjects: [string, unknown][] = [
+        ["null", null],
+        ["undefined", undefined],
+        ["array", ["idea_x"]],
+        ["string", "idea_x"],
+        ["number", 7],
+      ]
+
+      for (const [kind, raw] of notObjects) {
+        // Отказ понятный: называет тип полученного значения
+        expect(await refused(tools, name, raw)).toContain(kind)
+      }
+
+      untouched()
+    })
+  }
+
+  test("extra keys are refused by name, the store stays untouched", async () => {
+    const { tools, untouched } = await rig()
+    const calls = [
+      { name: "idea_add", raw: { text: "идея", status: "done" }, extra: "status" },
+      { name: "idea_list", raw: { status: "done", id: "idea_x" }, extra: "id" },
+      { name: "idea_update", raw: { id: "idea_x", text: "новый текст", status: "done" }, extra: "status" },
+      { name: "idea_start", raw: { id: "idea_x", text: "лишний ключ" }, extra: "text" },
+    ]
+
+    for (const call of calls) {
+      // Act + Assert — хост не отверг unknown key: лишний ключ приходит в execute и называется по имени
+      const out = await refused(tools, call.name, call.raw)
+      expect(out).toContain(`лишние ключи: ${call.extra}`)
+    }
+
+    untouched()
+  })
+
+  test("missing required keys are refused by name, the store stays untouched", async () => {
+    const { tools, untouched } = await rig()
+    const calls = [
+      { name: "idea_add", raw: {}, missing: "text" },
+      { name: "idea_update", raw: { id: "idea_x" }, missing: "text" },
+      { name: "idea_start", raw: {}, missing: "id" },
+    ]
+
+    for (const call of calls) {
+      const out = await refused(tools, call.name, call.raw)
+      expect(out).toContain(`требует ключ ${call.missing}`)
+    }
+
+    untouched()
+  })
+
+  test("a key inherited from the prototype does not count as present", async () => {
+    // Arrange — свои ключи объекта ниже перебираются (Object.keys / Object.entries),
+    // а `in` смотрит и прототип: унаследованный «text» раньше считался переданным
+    const { tools, untouched } = await rig()
+
+    // Act
+    const out = await refused(tools, "idea_add", Object.create({ text: "унаследованный" }))
+
+    // Assert
+    expect(out).toContain("требует ключ text")
+
+    untouched()
+  })
+
+  test("non-string values are refused instead of reaching the store", async () => {
+    const { tools, untouched } = await rig()
+    const calls: [string, unknown][] = [
+      ["idea_add", { text: 5 }],
+      ["idea_list", { status: 1 }],
+      ["idea_update", { id: "idea_x", text: ["массив"] }],
+      ["idea_start", { id: 7 }],
+    ]
+
+    for (const [name, raw] of calls) {
+      await refused(tools, name, raw)
+    }
+
+    untouched()
+  })
+
+  test("a value outside the key's allowed list is refused by name, the store stays untouched", async () => {
+    const { tools, untouched } = await rig()
+
+    // Хост не отвергает значение вне enum: «foo» доходит до execute и молча давал активный список
+    const out = await refused(tools, "idea_list", { status: "foo" })
+
+    expect(out).toContain(
+      "idea_list требует в ключе status одно из значений: pending, in_progress, done, documented, получено «foo»",
+    )
+    untouched()
+  })
+})
+
+describe("tool descriptions", () => {
+  // Описания уходляют в каждый запрос агента: держим их короткими (бюджет — в символах,
+  // прокси токенов), но с ключевыми инструкциями — когда применять, что не делать.
+  const budget = 450
+  const names = ["idea_add", "idea_list", "idea_start"] as const
+  const tools = build("/unused", fakeSession("ses_desc"))
+  const description = (name: string): string => tool(tools, name).description
+
+  test("idea_add, idea_list and idea_start together fit the per-request budget", () => {
+    const total = names.reduce((sum, name) => sum + description(name).length, 0)
+
+    expect(total).toBeLessThanOrEqual(budget)
+  })
+
+  test("each description says when to apply the tool", () => {
+    for (const name of names) {
+      expect(description(name)).toContain("когда")
+    }
+  })
+
+  test("idea_add keeps the trigger and the do-not-execute instruction", () => {
+    const text = description("idea_add").toLowerCase()
+
+    expect(text).toContain("хорошо бы ещё")
+    expect(text).toContain("не выполняй")
+  })
+
+  test("idea_start: statuses are set by the plugin, /ideas done is the user's command", () => {
+    const text = description("idea_start")
+
+    expect(text).toContain("Статусы ставит плагин, а не модель")
+    expect(text).toContain("`/ideas done` — команда пользователя")
+  })
+
+  test("no description repeats the mission prompt", () => {
+    const idea: Idea = {
+      id: "idea_x",
+      text: "уникальный текст фикстуры 9517",
+      status: "pending",
+      createdAt: "",
+      updatedAt: "",
+      originSessionID: null,
+      sessionID: null,
+    }
+    // Короткие строки миссии ( id, <<<, >>>, сам текст идеи) — не инструкции.
+    const lines = mission(idea).split("\n").filter((line) => line.trim().length >= 16)
+
+    for (const item of tools) {
+      for (const line of lines) {
+        expect(item.description).not.toContain(line)
+      }
+    }
   })
 })

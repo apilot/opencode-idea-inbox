@@ -87,13 +87,21 @@ export async function start(deps: Deps, id: string): Promise<Outcome<string>> {
     // prompt() неблокирующий: промт попадает в inbox сессии и запускает её
     // (аналог V1 promptAsync).
     await deps.session.prompt({ sessionID: created.id, text: mission(idea) })
+    // Сессия уже создана и запущена: откат в catch ниже её не остановит.
+    // Если этот update упадёт (стор недоступен — BUSY после таймаута), идея
+    // вернётся в pending, а сессия останется сиротой без привязки к идее.
+    // Известное ограничение.
     store.update(worktree, idea.id, { sessionID: created.id })
     // Реестр — последним шагом: в нём только полностью запущенные миссии.
     deps.background.add(created.id)
     return { ok: true, value: created.id }
   } catch (error) {
-    // Откат: без сессии идея возвращается в pending — ни orphan-сессий,
-    // ни навсегда залипших in_progress.
+    // Откат: после сбоя create/prompt сессии нет — идея возвращается в pending
+    // и не залипает in_progress. Сбой уже после запуска сессии (update выше) —
+    // известное ограничение: сессия-сирота продолжает работать с миссией,
+    // автозакрытие по session_id её не найдёт, повторный запуск даст дубль;
+    // если и сам откат не прошёл — идея остаётся in_progress до явного
+    // /ideas done <id>.
     release(worktree, idea.id)
     return {
       ok: false,

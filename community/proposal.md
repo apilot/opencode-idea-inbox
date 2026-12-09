@@ -21,7 +21,7 @@ During a long session you constantly get stray thoughts — "it would be nice to
 - **Park** — ideas live in a per-worktree SQLite backlog, shown in the `Idea Inbox` sidebar slot with live statuses (`○ pending`, `◐ in_progress`, `● done`, `✓ documented`)
 - **Dispatch** — `Ctrl+X → I` opens the command palette with pending ideas first in Suggested; picking one injects a delegation mission ("delegate this task, use the right skills, mark it in_progress now and done when finished") into the main window and execution starts immediately. `/ideas start <id>` runs an idea in a background session instead
 
-Statuses are set by the agent itself via the `idea_update` tool (with a `session.idle` safety net), so the sidebar always reflects reality.
+Statuses are set by the plugin from session execution events, not by the agent: the idea turns `◐` when it is dispatched, a background mission is closed by its session's events (`●` on a successful turn, back to `○` when the turn fails or is interrupted), and an interactive mission is accepted by you with `/ideas done`. The `idea_update` tool only edits the text — it has no `status` parameter.
 
 ## Why palette instead of a dialog
 

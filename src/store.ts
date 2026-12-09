@@ -2,6 +2,7 @@ import { Database, type SQLQueryBindings } from "bun:sqlite"
 import fs from "node:fs"
 import path from "node:path"
 import { isIdea, type Idea, type IdeaStatus } from "./types.js"
+import { create as createDiag } from "./tui/diag.js"
 
 /** Каталог хранилища внутри worktree. */
 function dir(worktree: string): string {
@@ -108,30 +109,46 @@ function toIdea(row: Row): Idea | null {
   return isIdea(idea) ? idea : null
 }
 
-function rows(db: Database, sql: string, params: SQLQueryBindings[] = []): Idea[] {
-  return (db.query(sql).all(...params) as Row[])
-    .map((row) => toIdea(row))
+/** Отброшенные строки, о которых diag.log уже знает: TUI перечитывает стор
+ *  каждые 2 с, и без пометки одна битая строка заливала бы лог повторами. */
+const reported = new Set<string>()
+
+/** Строка не прошла схему: в выборку она не попадает, но и бесследно не
+ *  исчезает — одна запись в diag.log на строку. Текст идеи не пишем: это
+ *  пользовательские данные, для поиска хватает id и статуса. */
+function dropped(worktree: string, row: Row): null {
+  const key = JSON.stringify([worktree, row.id])
+  if (!reported.has(key)) {
+    reported.add(key)
+    createDiag(() => worktree).log("store.row.dropped", { id: row.id, status: row.status })
+  }
+  return null
+}
+
+function rows(worktree: string, sql: string, params: SQLQueryBindings[] = []): Idea[] {
+  return (connect(worktree).query(sql).all(...params) as Row[])
+    .map((row) => toIdea(row) ?? dropped(worktree, row))
     .filter((idea): idea is Idea => idea !== null)
 }
 
 /** Все идеи, включая задокументированные (история). */
 export function load(worktree: string): Idea[] {
-  return rows(connect(worktree), "SELECT * FROM ideas ORDER BY created_at, id")
+  return rows(worktree, "SELECT * FROM ideas ORDER BY created_at, id")
 }
 
 /** Идеи, видимые в панели: всё, кроме documented. */
 export function active(worktree: string): Idea[] {
-  return rows(connect(worktree), "SELECT * FROM ideas WHERE status != 'documented' ORDER BY created_at, id")
+  return rows(worktree, "SELECT * FROM ideas WHERE status != 'documented' ORDER BY created_at, id")
 }
 
 /** Фильтр по статусу; undefined → активные. */
 export function byStatus(worktree: string, status?: IdeaStatus): Idea[] {
-  return status === undefined ? active(worktree) : rows(connect(worktree), "SELECT * FROM ideas WHERE status = ? ORDER BY created_at, id", [status])
+  return status === undefined ? active(worktree) : rows(worktree, "SELECT * FROM ideas WHERE status = ? ORDER BY created_at, id", [status])
 }
 
 /** Идеи, привязанные к сессии (автозакрытие фоновой миссии, session.deleted, /ideas done без id). */
 export function forSession(worktree: string, sessionID: string): Idea[] {
-  return rows(connect(worktree), "SELECT * FROM ideas WHERE session_id = ?", [sessionID])
+  return rows(worktree, "SELECT * FROM ideas WHERE session_id = ?", [sessionID])
 }
 
 function mint(): string {
@@ -160,7 +177,9 @@ export function add(worktree: string, text: string, originSessionID: string | nu
     } catch (error) {
       // PK-коллизия (пространство 36^6): крайне маловероятна, но без повтора
       // превращается в несанкционированный сбой тула. Перегенерируем id.
-      if (attempt >= 4 || !/PRIMARYKEY/i.test(String(error))) throw error
+      // bun:sqlite отдаёт «SQLiteError: UNIQUE constraint failed: ideas.id»
+      // (слово PRIMARYKEY есть только в отдельном поле code).
+      if (attempt >= 4 || !/UNIQUE/i.test(String(error))) throw error
       idea.id = mint()
     }
   }
@@ -202,7 +221,7 @@ export function update(worktree: string, id: string, patch: Patch, now: Date = n
 
 export function find(worktree: string, id: string): Idea | undefined {
   const row = connect(worktree).query("SELECT * FROM ideas WHERE id = ?").get(id) as Row | null
-  return row === null ? undefined : toIdea(row) ?? undefined
+  return row === null ? undefined : toIdea(row) ?? dropped(worktree, row) ?? undefined
 }
 
 /**

@@ -4,6 +4,7 @@ import * as store from "../store.js"
 import { glyph, trim, type Idea } from "../types.js"
 import { BUILD, create as createDiag } from "./diag.js"
 import { Preview } from "./preview.js"
+import type { Root } from "./root.js"
 
 const LIMIT = 60
 const POLL_MS = 2000
@@ -33,11 +34,7 @@ function findIdea(worktree: string, id: string): Idea | undefined {
  *
  * opts.pollMs — интервал poll-тика; переопределяется в тестах.
  */
-export function register(
-  ctx: Plugin.Context,
-  root: () => string | undefined,
-  opts: { pollMs?: number } = {},
-): () => void {
+export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: number } = {}): () => void {
   const diag = createDiag(root)
   diag.log("cmd.register", { build: BUILD })
 
@@ -50,8 +47,10 @@ export function register(
   let stamp: string | undefined
   // Счётчик живости тиков: раз в 30 пишем строку в diag.log.
   let ticks = 0
-  // Страж живости: cleanup гасит отложенный возврат из превью — поздний
-  // микротаск не должен трогать уже разобранный ctx.
+  // Страж живости: cleanup гасит отложенные возвраты (reopen из превью,
+  // ответ сервера на mission-промт) — поздний микротаск не должен трогать
+  // уже разобранный ctx. Стор и diag — не ctx: факт отправки и след фейла
+  // фиксируются и после выгрузки плагина.
   let alive = true
 
   // Сигнатура НЕ зависит от статусов (см. шапку) — только id и текст.
@@ -85,6 +84,9 @@ export function register(
 
   tick()
   const timer = setInterval(tick, opts.pollMs ?? POLL_MS)
+  // Корень стал известен (хост ответил) или сменился — слой перестраивается
+  // сразу, не дожидаясь тика опроса.
+  const offRoot = root.subscribe(tick)
 
   const mission = (idea: Idea): string =>
     [
@@ -134,7 +136,7 @@ export function register(
           // стор недоступен — идея останется ○ до /ideas done <id>
         }
         diag.log("cmd.take", { id: idea.id })
-        toast(`▶ ${idea.id} — dispatched to the main window`, "info")
+        if (alive) toast(`▶ ${idea.id} — dispatched to the main window`, "info")
       })
       .catch((err: unknown) => {
         // Фейл промта обязан оставлять след: без этого «статусы не меняются»
@@ -143,7 +145,7 @@ export function register(
           id: idea.id,
           error: err instanceof Error ? err.message : String(err),
         })
-        toast("Failed to send the prompt — try again", "error")
+        if (alive) toast("Failed to send the prompt — try again", "error")
       })
   }
 
@@ -392,7 +394,7 @@ export function register(
     if (confirmed !== true) return
     try {
       const worktree = root()
-      if (worktree === undefined) return
+      if (worktree === undefined || worktree === "" || worktree === "/") return
       const removed = store.clear(worktree)
       diag.log("cmd.clear", { removed })
       toast(`✓ List cleared — ${removed} deleted`, "info")
@@ -483,6 +485,7 @@ export function register(
   return () => {
     diag.log("cmd.unregister", {})
     alive = false
+    offRoot()
     offLayer()
     clearInterval(timer)
   }

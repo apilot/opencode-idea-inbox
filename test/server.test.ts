@@ -24,20 +24,43 @@ afterEach(async () => {
 /** Событие шины V2: {type, data}. */
 type BusEvent = { type: string; data?: unknown }
 
-/** Управляемая шина: push кормит итератор subscribe, close завершает цикл. */
+/** Опции subscribe, которые плагин передал шине. */
+interface SubscribeOptions {
+  signal?: AbortSignal
+  types?: readonly string[]
+}
+
+/**
+ * Управляемая шина: push кормит итератор subscribe, close завершает цикл,
+ * fail — отказ итератора (обрыв шины).
+ * Как настоящий EventDomain: после subscribe с types доставляет только их —
+ * событие не из фильтра до цикла плагина не доходит.
+ */
 function eventBus() {
   const queue: BusEvent[] = []
-  const waiters: ((result: IteratorResult<BusEvent>) => void)[] = []
+  const waiters: {
+    resolve: (result: IteratorResult<BusEvent>) => void
+    reject: (error: unknown) => void
+  }[] = []
+  const subscriptions: SubscribeOptions[] = []
+  let types: readonly string[] | undefined
   return {
+    subscriptions,
     push(event: BusEvent): void {
-      const resolve = waiters.shift()
+      if (types !== undefined && !types.includes(event.type)) return
+      const resolve = waiters.shift()?.resolve
       if (resolve !== undefined) resolve({ value: event, done: false })
       else queue.push(event)
     },
     close(): void {
-      while (waiters.length > 0) waiters.shift()!({ value: undefined, done: true })
+      while (waiters.length > 0) waiters.shift()!.resolve({ value: undefined, done: true })
     },
-    subscribe(options: { signal?: AbortSignal } = {}) {
+    fail(error: unknown): void {
+      while (waiters.length > 0) waiters.shift()!.reject(error)
+    },
+    subscribe(options: SubscribeOptions = {}) {
+      subscriptions.push(options)
+      types = options.types
       // cleanup() плагина абортит сигнал — шина обязана завершить итерацию,
       // как это делает настоящий EventDomain
       options.signal?.addEventListener("abort", () => this.close(), { once: true })
@@ -46,7 +69,7 @@ function eventBus() {
           next: (): Promise<IteratorResult<BusEvent>> =>
             queue.length > 0
               ? Promise.resolve({ value: queue.shift()!, done: false })
-              : new Promise((resolve) => waiters.push(resolve)),
+              : new Promise<IteratorResult<BusEvent>>((resolve, reject) => waiters.push({ resolve, reject })),
         }),
       }
     },
@@ -87,6 +110,15 @@ async function harness(directory: string) {
   const commands: CommandDefinition[] = []
   const registrations: RegistrationSpy[] = []
   const bus = eventBus()
+  /** Прямые дочерние сессии (субагенты) — ответ session.list по parentID. */
+  const children: { id: string; parentID: string }[] = []
+  const session = {
+    create: async () => ({ id: SESSION }),
+    prompt: async () => ({}),
+    list: async (input: { parentID?: string }) => ({
+      data: children.filter((child) => child.parentID === input.parentID),
+    }),
+  }
 
   const registration = (): RegistrationSpy => {
     const spy: RegistrationSpy = { disposed: false, dispose: async () => {} }
@@ -111,15 +143,12 @@ async function harness(directory: string) {
         return registration()
       },
     },
-    event: { subscribe: (options: { signal?: AbortSignal }) => bus.subscribe(options) },
-    session: {
-      create: async () => ({ id: SESSION }),
-      prompt: async () => ({}),
-    },
+    event: { subscribe: (options: SubscribeOptions) => bus.subscribe(options) },
+    session,
   } as unknown as Plugin.Context
 
   const cleanup = await plugin.setup(ctx)
-  return { tools, commands, registrations, bus, cleanup: cleanup ?? (() => {}) }
+  return { tools, commands, registrations, bus, children, session, cleanup: cleanup ?? (() => {}) }
 }
 
 type Harness = Awaited<ReturnType<typeof harness>>
@@ -144,6 +173,12 @@ const ideas = (h: Harness, args: string, sessionID = "ses_main"): Promise<void> 
 /** Терминальное событие хода сессии (v2.5.0: session.idle не публикуется). */
 const succeeded = async (h: Harness, sessionID = SESSION): Promise<void> => {
   h.bus.push({ type: "session.execution.succeeded", data: { sessionID } })
+  await flush()
+}
+
+/** Начало хода сессии — для субагента значит «бежит». */
+const started = async (h: Harness, sessionID: string): Promise<void> => {
+  h.bus.push({ type: "session.execution.started", data: { sessionID } })
   await flush()
 }
 
@@ -178,6 +213,59 @@ describe("setup", () => {
 
     // Assert — цикл событий мёртв, статус не тронут
     expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+  })
+})
+
+describe("подписка на шину", () => {
+  test("фильтр types — ровно те типы событий, которые обрабатывает цикл (K8)", async () => {
+    // Arrange — типы берутся из исходника цикла, а не из константы плагина:
+    // новая ветка `event.type === "…"` без записи в фильтр роняет сторож.
+    // Пробелы вокруг === не значимы: форматтер не должен ронять сторож.
+    const worktree = await root()
+    const source = await fs.readFile(new URL("../src/server/index.ts", import.meta.url), "utf8")
+    const handled = [...source.matchAll(/event\.type\s*===\s*"([a-z.]+)"/g)].map((match) => match[1]!)
+
+    // Act
+    const h = await harness(worktree)
+
+    // Assert — без фильтра хост доставил бы плагину все события шины
+    const types = h.bus.subscriptions[0]?.types
+    expect(types).toBeDefined()
+    expect([...types!].sort()).toEqual([...new Set(handled)].sort())
+  })
+})
+
+/** diag.log плагина — единственный лог плагина: <worktree>/.opencode/idea-inbox/diag.log. */
+const diagLog = async (worktree: string): Promise<string> =>
+  fs.readFile(path.join(worktree, ".opencode", "idea-inbox", "diag.log"), "utf8")
+
+describe("обрыв цикла событий", () => {
+  test("отказ шины оставляет след в diag.log плагина", async () => {
+    // Arrange
+    const worktree = await root()
+    const h = await harness(worktree)
+
+    // Act — итератор подписки отказал: автомат закрытия миссий мёртв
+    h.bus.fail(new Error("шина событий отказала"))
+    await flush()
+
+    // Assert — причина доступна в логе плагина, а не пропадает
+    const diag = await diagLog(worktree)
+    expect(diag).toContain("srv.error")
+    expect(diag).toContain("шина событий отказала")
+  })
+
+  test("выгрузка плагина — штатная остановка, без записи об обрыве", async () => {
+    // Arrange
+    const worktree = await root()
+    const h = await harness(worktree)
+
+    // Act
+    h.cleanup()
+    await flush()
+
+    // Assert
+    expect(await diagLog(worktree).catch(() => "")).not.toContain("srv.error")
   })
 })
 
@@ -259,26 +347,6 @@ describe("session.execution.succeeded", () => {
     expect(store.find(worktree, pending.id)?.status).toBe("pending")
   })
 
-  test("failed и interrupted оставляют идею in_progress, поздний succeeded закрывает", async () => {
-    // Arrange
-    const worktree = await root()
-    const h = await harness(worktree)
-    const idea = store.add(worktree, "миссия со сбоем")
-    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
-
-    // Act — сбой и прерывание хода: реестр не потрачен, идея остаётся ◐
-    h.bus.push({ type: "session.execution.failed", data: { sessionID: SESSION, error: "boom" } })
-    await flush()
-    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
-    h.bus.push({ type: "session.execution.interrupted", data: { sessionID: SESSION, reason: "user" } })
-    await flush()
-    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
-
-    // Повторный ход доехал до конца
-    await succeeded(h)
-    expect(store.find(worktree, idea.id)?.status).toBe("done")
-  })
-
   test("закрыв сессию, насос забывает её: повторный succeeded ничего не закрывает", async () => {
     // Arrange — миссия закрыта, а в ту же сессию позже взяли идею уже интерактивно
     const worktree = await root()
@@ -296,6 +364,190 @@ describe("session.execution.succeeded", () => {
     // Assert — сессия больше не фоновая миссия
     expect(store.find(worktree, later.id)?.status).toBe("in_progress")
   })
+
+  describe("субагенты миссии (K10)", () => {
+    test("не закрывает миссию, пока у её сессии бегут дочерние сессии", async () => {
+      // Arrange — ход миссии окончен, но субагент ещё работает
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "миссия с субагентами")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      h.children.push({ id: "ses_child", parentID: SESSION })
+      await started(h, "ses_child")
+
+      // Act — промежуточный succeeded: отчёт субагента ещё разбудит сессию
+      await succeeded(h)
+
+      // Assert — идея и реестр на месте
+      expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+
+      // Финальный succeeded, когда субагенты закончились
+      await succeeded(h, "ses_child")
+      await succeeded(h)
+      expect(store.find(worktree, idea.id)?.status).toBe("done")
+    })
+
+    test("закончившиеся дочерние сессии миссию не удерживают", async () => {
+      // Arrange — субагент отчитался до конца хода миссии
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "субагенты уже отчитались")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      h.children.push({ id: "ses_child", parentID: SESSION })
+      await started(h, "ses_child")
+      await succeeded(h, "ses_child")
+
+      // Act
+      await succeeded(h)
+
+      // Assert
+      expect(store.find(worktree, idea.id)?.status).toBe("done")
+    })
+
+    test("упавшие или прерванные дочерние сессии миссию не удерживают", async () => {
+      // Arrange
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "субагент упал")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      h.children.push(
+        { id: "ses_failed", parentID: SESSION },
+        { id: "ses_interrupted", parentID: SESSION },
+      )
+      await started(h, "ses_failed")
+      await started(h, "ses_interrupted")
+      h.bus.push({ type: "session.execution.failed", data: { sessionID: "ses_failed", error: { type: "unknown", message: "boom" } } })
+      h.bus.push({ type: "session.execution.interrupted", data: { sessionID: "ses_interrupted", reason: "user" } })
+      await flush()
+
+      // Act
+      await succeeded(h)
+
+      // Assert
+      expect(store.find(worktree, idea.id)?.status).toBe("done")
+    })
+
+    test("бегущие сессии чужих родителей миссию не удерживают", async () => {
+      // Arrange — бегущий субагент принадлежит другой сессии
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "миссия без субагентов")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      await started(h, "ses_foreign_child")
+
+      // Act
+      await succeeded(h)
+
+      // Assert
+      expect(store.find(worktree, idea.id)?.status).toBe("done")
+    })
+
+    test("ошибка запроса дочерних сессий не закрывает миссию раньше времени", async () => {
+      // Arrange — хост не ответил на session.list
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "хост недоступен")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      h.session.list = async () => {
+        throw new Error("ipc down")
+      }
+
+      // Act
+      await succeeded(h)
+
+      // Assert — не знаю, закончилась ли миссия — не закрываю
+      expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    })
+  })
+})
+
+describe("session.execution.interrupted / failed", () => {
+  /** Прерванный или упавший ход сессии миссии (payload по schema события). */
+  const stopped = async (
+    h: Harness,
+    type: "session.execution.interrupted" | "session.execution.failed",
+    sessionID = SESSION,
+  ): Promise<void> => {
+    const data =
+      type === "session.execution.failed"
+        ? { sessionID, error: { type: "unknown", message: "boom" } }
+        : { sessionID, reason: "user" }
+    h.bus.push({ type, data })
+    await flush()
+  }
+
+  test.each(["session.execution.interrupted", "session.execution.failed"] as const)(
+    "%s: идеи фоновой миссии назад в pending тем же путём, что session.deleted",
+    async (type) => {
+      // Arrange
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "миссия со сбоем")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+
+      // Act — ход не доехал до конца
+      await stopped(h, type)
+
+      // Assert — как при удалении сессии: идея в очереди, привязка снята
+      const stored = store.find(worktree, idea.id)
+      expect(stored?.status).toBe("pending")
+      expect(stored?.sessionID).toBeNull()
+    },
+  )
+
+  test("interrupted с причиной superseded: ход заменён новым — идея остаётся in_progress, поздний succeeded закрывает", async () => {
+    // Arrange
+    const worktree = await root()
+    const h = await harness(worktree)
+    const idea = store.add(worktree, "ход миссии заменили новым")
+    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+
+    // Act — старый ход вытеснен, работа миссии продолжается
+    h.bus.push({ type: "session.execution.interrupted", data: { sessionID: SESSION, reason: "superseded" } })
+    await flush()
+
+    // Assert — не исход миссии: идея и реестр на месте
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+
+    // Новый ход дошёл до конца
+    await succeeded(h)
+    expect(store.find(worktree, idea.id)?.status).toBe("done")
+  })
+
+  test.each(["session.execution.interrupted", "session.execution.failed"] as const)(
+    "%s: сессия миссии забывается — поздний succeeded возвращённую идею не закрывает",
+    async (type) => {
+      // Arrange
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "миссия со сбоем")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      await stopped(h, type)
+
+      // Act — сессия после сбоя дошла до конца уже без миссии
+      await succeeded(h)
+
+      // Assert
+      expect(store.find(worktree, idea.id)?.status).toBe("pending")
+    },
+  )
+
+  test.each(["session.execution.interrupted", "session.execution.failed"] as const)(
+    "%s: интерактивную сессию не трогает",
+    async (type) => {
+      // Arrange — идею взяли вручную; прерывание интерактивной сессии — обычное действие
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "взята вручную")
+      store.update(worktree, idea.id, { status: "in_progress", sessionID: "ses_main" })
+
+      // Act
+      await stopped(h, type, "ses_main")
+
+      // Assert — приёмка остаётся явной (/ideas done)
+      expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    },
+  )
 })
 
 describe("session.deleted", () => {
