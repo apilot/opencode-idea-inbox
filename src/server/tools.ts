@@ -129,6 +129,15 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         additionalProperties: false,
       },
       async execute(raw) {
+        // Хост не всегда отвергает unknown key (additionalProperties: false):
+        // лишние ключи — например status — отвергаем здесь, иначе они молча теряются.
+        const extra = Object.keys(raw as object).filter((key) => key !== "id" && key !== "text")
+        if (extra.length > 0) {
+          return reply(
+            `Ошибка: idea_update принимает только id и text, лишние ключи: ${extra.join(", ")}. ` +
+              "Текст идеи не изменён. Статус меняет пользователь командой `/ideas done`.",
+          )
+        }
         const args = raw as UpdateInput
         // Guard от обнуления: sanitize("   ") → "" молча стёр бы текст идеи (C1).
         if (args.text === undefined || args.text.trim() === "") {

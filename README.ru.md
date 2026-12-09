@@ -75,6 +75,10 @@
 существовал только в v1, а команды `/idea` и `/ideas` регистрирует сам плагин,
 так что и копировать ничего не надо.
 
+**Обновление с 0.6.x:** если вы копировали старые `idea.md` / `ideas.md` в
+`~/.config/opencode/command/` — удалите их: они перекрывают команды плагина
+`/idea` и `/ideas`.
+
 Для opencode **v1** — тот же ключ в формате v1:
 
 ```jsonc
@@ -268,8 +272,7 @@ bun test            # полный набор: store, tools, server, commands, T
 
 Структура исходников: `src/store.ts` (SQLite-ядро), `src/server/` (тулы,
 слэш-команды, события сессий), `src/tui/` (команды палитры, слот сайдбара,
-резолвер worktree), `commands/` (legacy v1 markdown-команды, оставлены для
-справки).
+резолвер worktree).
 
 Issues и PR приветствуются:
 <https://github.com/apilot/opencode-idea-inbox>.

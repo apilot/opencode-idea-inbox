@@ -76,6 +76,10 @@ sidebar) — and opencode v2 loads them together. There is no `tui.json` to
 create; that file only existed in v1, and the `/idea`, `/ideas` commands are
 registered by the plugin itself, so there's nothing to copy around either.
 
+**Upgrading from 0.6.x:** if you copied the old `idea.md` / `ideas.md` into
+`~/.config/opencode/command/`, delete them — they take precedence over the
+plugin's own `/idea` and `/ideas` commands.
+
 For opencode **v1**, the same key in the v1 format:
 
 ```jsonc
@@ -270,8 +274,7 @@ bun test            # full suite: store, tools, server, commands, TUI, live rend
 
 Source layout: `src/store.ts` (SQLite core), `src/server/` (tools, slash
 commands, session events), `src/tui/` (palette commands, sidebar slot,
-worktree resolver), `commands/` (legacy v1 markdown commands, kept for
-reference).
+worktree resolver).
 
 Issues and PRs are welcome at
 <https://github.com/apilot/opencode-idea-inbox>.

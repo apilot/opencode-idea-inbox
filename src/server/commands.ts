@@ -5,7 +5,7 @@ import { claim, mission, release, start, type Background, type Deps } from "./mi
 
 /**
  * Слэш-команды idea-inbox (V2 command domain): нативная замена
- * commands/*.md из v1 — копировать markdown в ~/.config/opencode/command
+ * markdown-команд из v1 — копировать их в ~/.config/opencode/command
  * больше не нужно.
  *
  * /idea с текстом пишется в стор напрямую, без модели: захват не должен
@@ -14,7 +14,7 @@ import { claim, mission, release, start, type Background, type Deps } from "./mi
  *
  * /ideas: формы run <id>, start <id>, done <id> и documented <id> обрабатывает
  * код — статус ставится без модели и без токенов. Остальное (список, неполная
- * или неизвестная форма) уходит модели промпт-шаблоном (порт ideas.md).
+ * или неизвестная форма) уходит модели промпт-шаблоном (порт ideas.md из v1).
  */
 
 /** Промпт-фолбэк /idea: модель спрашивает текст и фиксирует через idea_add. */

@@ -223,6 +223,25 @@ describe("idea_update", () => {
     expect(store.find(worktree, idea.id)?.text).toBe("важный текст") // текст не тронут
   })
 
+  test("extra keys such as status are rejected by name, the idea stays untouched", async () => {
+    // Arrange — модель пытается закрыть идею через idea_update (smoke 09.12)
+    const worktree = await root()
+    const tools = build(worktree, fakeSession("ses_x"))
+    const idea = store.add(worktree, "текст остаётся как был")
+
+    // Act — хост не отверг unknown key: лишний `status` приходит в execute
+    const out = text(
+      await tool(tools, "idea_update").execute({ id: idea.id, text: "новый текст", status: "done" }, toolCtx),
+    )
+
+    // Assert — отказ называет лишний ключ и шлёт за статусом к /ideas done
+    expect(out).toContain("Ошибка")
+    expect(out).toContain("status")
+    expect(out).toContain("не изменён")
+    expect(out).toContain("/ideas done")
+    expect(store.find(worktree, idea.id)).toEqual(idea) // стор не тронут
+  })
+
   test("text patch rewrites the stored text and echoes it back", async () => {
     // Arrange — правка текста: единственное, что осталось тулу
     const worktree = await root()
@@ -248,6 +267,20 @@ describe("idea_update", () => {
 })
 
 describe("idea_start", () => {
+  test("mission sends the model to /ideas done instead of touching the status", async () => {
+    // Arrange
+    const worktree = await root()
+    const spy = fakeSession("ses_bg_1")
+    const idea = store.add(worktree, "не трогай статус")
+
+    // Act
+    await tool(build(worktree, spy), "idea_start").execute({ id: idea.id }, toolCtx)
+
+    // Assert — миссия прямо говорит, что статус меняет пользователь
+    const prompted = spy.prompted.value as { text: string }
+    expect(prompted.text).toContain("`/ideas done`")
+  })
+
   test("unknown id reports not found", async () => {
     const worktree = await root()
     const tools = build(worktree, fakeSession("ses_x"))

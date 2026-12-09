@@ -28,7 +28,6 @@
   },
   "files": [
     "src",
-    "commands",
     "index.ts",
     "server.ts",
     "tui.ts",

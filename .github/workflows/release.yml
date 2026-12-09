@@ -59,12 +59,19 @@ jobs:
               opencode >= 2.4.5
             - **Breaking:** the `idea_update` tool no longer accepts `status`:
               it edits an idea's text only. Statuses are set by the plugin,
-              never by the model
+              never by the model. Any key other than `id` and `text` is
+              rejected up front and named in the reply — the idea is left
+              untouched, and the model is pointed to `/ideas done`
             - Zero-token statuses: `/ideas run <id>`, `/ideas start <id>`,
               `/ideas done [id]` and `/ideas documented <id>` are handled by
               plugin code, without a model round-trip
             - Idea preview on `<space>` in the backlog picker and in the
               removal mode: the full text in a wide scrollable window
+            - The legacy `commands/idea.md` and `commands/ideas.md` are no
+              longer shipped: `/idea` and `/ideas` are registered by the
+              plugin itself. **Upgrading from 0.6.x:** if you copied those
+              files into `~/.config/opencode/command/`, delete them — they
+              take precedence over the plugin's own commands
 
             Under the hood:
 
@@ -73,6 +80,10 @@ jobs:
               `idea_start` uses `ctx.session.create` + `ctx.session.prompt`
             - Native `/idea` and `/ideas` slash commands registered via
               `ctx.command.transform` — no manual copying of command files
+            - Mission prompt — on every pickup path (`/ideas run`,
+              `/ideas start`, `idea_start`, the backlog picker) — says
+              explicitly that the status is changed by the user with
+              `/ideas done`, not by the model
             - CLI/TUI: reactive `ctx.keymap.layer` (palette takeover hack and
               delete-mode removed), dialogs/toasts via `ctx.ui`, sidebar via
               `ctx.ui.slot({ append: "sidebar.content" })`, theme tokens from
@@ -81,5 +92,5 @@ jobs:
               re-exports
             - Install with the v2 `plugins` key (single entry loads both server
               and TUI parts); see README for details
-            - Test suite runs on the v2 API (`bun test`, 136 tests)
+            - Test suite runs on the v2 API (`bun test`, 138 tests)
             - Store format unchanged — existing ideas.db data keeps working

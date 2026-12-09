@@ -67,7 +67,7 @@ export default Plugin.define({
       for (const tool of create(root, ctx, background)) editor.add(tool)
     })
 
-    // Нативные слэш-команды /idea и /ideas — замена v1-markdown из commands/.
+    // Нативные слэш-команды /idea и /ideas — замена markdown-команд из v1.
     const commands = await ctx.command.transform((editor) => {
       for (const command of createCommands(root, ctx, background)) editor.add(command)
     })
