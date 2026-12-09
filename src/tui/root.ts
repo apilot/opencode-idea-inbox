@@ -2,13 +2,23 @@ import type { Plugin } from "@opencode/plugin/tui"
 import { createRoot } from "../root.js"
 
 /**
- * Резолвер корня проекта для TUI-части.
- *
- * ctx.location в CLI-плагине опционален (может быть undefined до
- * инициализации); источник правды — data.location.default(). Резолвит тот же
- * общий с сервером ключ стора (src/root.ts): в подкаталоге git-репозитория
- * пикер и сайдбар читают стор, в который пишет агент.
+ * Ключ стора TUI — тот же, что у сервера. Корень резолвит хост
+ * (location.project.directory: git worktree, hg-репозиторий, realpath
+ * директории): серверный плагин читает его из своего location, TUI узнаёт
+ * тем же ответом через location.get. Пока ответ не пришёл, ключ неизвестен:
+ * по директории не угадываем — общий резолв дал бы подкаталог hg-репозитория
+ * вместо его корня. Хост без поля — общий резолвер по директории.
  */
 export function create(ctx: Plugin.Context): () => string | undefined {
-  return createRoot(() => ctx.location?.directory ?? ctx.data.location.default().directory)
+  let host: string | null | undefined
+  const root = createRoot(() => ctx.location?.directory ?? ctx.data.location.default().directory, () => host ?? null)
+  void ctx.client.location.get().then(
+    (location) => {
+      host = location.project?.directory ?? null
+    },
+    () => {
+      host = null
+    },
+  )
+  return () => (host === undefined ? undefined : root())
 }

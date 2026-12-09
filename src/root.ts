@@ -3,6 +3,13 @@ import { execSync } from "node:child_process"
 /** Источник директории проекта: в момент активации плагина может быть ещё не задана. */
 export type Directory = () => string | undefined
 
+/**
+ * Источник корня по мнению хоста (opencode 2.5.0+, location.project.directory):
+ * путь — хост уже резолвил корень текущего checkout'а; null — поля нет,
+ * резолвим по директории сами.
+ */
+export type HostRoot = () => string | null
+
 /** Корень git-репозитория либо сама директория, если git не ответил (не репозиторий, нет git). */
 export function toplevel(directory: string): string {
   try {
@@ -19,27 +26,38 @@ export function toplevel(directory: string): string {
 }
 
 /**
- * Резолвер корня стора — общий для сервера и TUI: git toplevel → директория →
- * cwd процесса. Один ключ стора с обеих сторон: агент, работающий в подкаталоге
- * репозитория, пишет туда, где пикер и сайдбар читают.
- *
- * Незаданная директория (undefined, "", "/") — глобальный инстанс до привязки
- * проекта — даёт cwd: mkdir "/.opencode" падает с EACCES.
- *
- * Ответ кешируется до смены директории: резолвер зовётся на каждый вызов
- * тула, команды и тик сайдбара, а это spawn процесса git.
+ * Незаданная директория (undefined, "", "/") — глобальный инстанс до
+ * привязки проекта — даёт cwd: mkdir "/.opencode" падает с EACCES.
  */
-export function createRoot(directory: Directory): () => string {
+function baseOf(directory: string | undefined): string {
+  return directory === undefined || directory === "" || directory === "/" ? process.cwd() : directory
+}
+
+/**
+ * Резолвер корня стора — общий для сервера и TUI: один ключ стора с обеих
+ * сторон, агент, работающий в подкаталоге, пишет туда, где пикер и сайдбар
+ * читают.
+ *
+ * host — корень, который хост резолвил сам (toplevel git-репозитория, корень
+ * hg-репозитория, realpath директории): тогда git не зовём. Хосту без поля —
+ * прежний путь: git toplevel по directory → директория → cwd.
+ *
+ * Ответ кешируется до смены входов: резолвер зовётся на каждый вызов тула,
+ * команды и тик сайдбара, а без хоста это spawn процесса git.
+ */
+export function createRoot(directory: Directory, host?: HostRoot): () => string {
   let cachedFrom: string | undefined
+  let cachedHost: string | null | undefined
   let cachedRoot: string | undefined
 
   return () => {
     const from = directory()
-    if (from === cachedFrom && cachedRoot !== undefined) return cachedRoot
+    const known = host === undefined ? null : host()
+    if (from === cachedFrom && known === cachedHost && cachedRoot !== undefined) return cachedRoot
 
-    const base = from === undefined || from === "" || from === "/" ? process.cwd() : from
-    cachedRoot = toplevel(base)
+    cachedRoot = known === null ? toplevel(baseOf(from)) : baseOf(known)
     cachedFrom = from
+    cachedHost = known
     return cachedRoot
   }
 }

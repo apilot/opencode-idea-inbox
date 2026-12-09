@@ -134,7 +134,10 @@ async function settleMission(event: BusEvent, pump: Pump): Promise<void> {
 export default Plugin.define({
   id: "idea-inbox",
   async setup(ctx) {
-    const root = createRoot(() => ctx.location.directory)
+    // Корень checkout'а хост резолвил сам (location.project.directory — git
+    // worktree, hg-репозиторий, realpath): git не зовём. Хосту без поля —
+    // общий с TUI резолвер по директории.
+    const root = createRoot(() => ctx.location.directory, () => ctx.location.project?.directory ?? null)
     const background = new Set<string>()
 
     const tools = await ctx.tool.transform((editor) => {

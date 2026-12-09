@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import * as childProcess from "node:child_process"
 import { execSync } from "node:child_process"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -37,12 +38,13 @@ const toolCtx = {
   tool: { call: () => { throw new Error("tool.call не используется в тестах") } } as unknown as ToolContext["tool"],
 } satisfies ToolContext
 
-/** Серверная часть плагина, активированная над директорией проекта; возвращает её тулы. */
-async function serverTools(directory: string): Promise<Info[]> {
+/** Серверная часть плагина, активированная над директорией проекта; возвращает её тулы.
+ *  project — корень, который хост резолвил сам (location.project.directory); без него — хост старее. */
+async function serverTools(directory: string, project?: string): Promise<Info[]> {
   const tools: Info[] = []
   const registration = { dispose: async () => {} }
   const ctx = {
-    location: { directory },
+    location: { directory, project: project === undefined ? undefined : { id: "prj", directory: project, canonical: project } },
     tool: {
       transform: async (callback: (editor: unknown) => void) => {
         callback({ add: (definition: Info) => tools.push(definition) })
@@ -60,23 +62,42 @@ async function serverTools(directory: string): Promise<Info[]> {
 }
 
 /** Сервер сохраняет идею от имени агента, работающего в директории. */
-async function serverAdd(directory: string, text: string): Promise<void> {
-  const add = (await serverTools(directory)).find((candidate) => candidate.name === "idea_add")
+async function serverAdd(directory: string, text: string, project?: string): Promise<void> {
+  const add = (await serverTools(directory, project)).find((candidate) => candidate.name === "idea_add")
   if (add === undefined) throw new Error("тул idea_add не зарегистрирован")
   await add.execute({ text }, toolCtx)
 }
 
+/** Прокачка микротасков: ответ location.get приходит асинхронно. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+/** Что TUI узнаёт о корне от хоста: project — названный хостом корень; pending — ответ ещё не пришёл. */
+interface Host {
+  project?: string
+  pending?: boolean
+}
+
 /** Ключ стора TUI над директорией проекта — тот же root, что получают пикер и сайдбар. */
-const tuiKey = (directory: string | undefined): string => {
-  const ctx = { location: directory === undefined ? undefined : { directory } } as unknown as Parameters<
-    typeof createTuiRoot
-  >[0]
-  const key = createTuiRoot(ctx)()
-  if (key === undefined) throw new Error("TUI не резолвила корень")
-  return key
+const tuiKey = async (directory: string | undefined, host: Host = {}): Promise<string | undefined> => {
+  const location = { directory, project: host.project === undefined ? undefined : { id: "prj", directory: host.project } }
+  const ctx = {
+    location: directory === undefined ? undefined : { directory },
+    client: { location: { get: () => (host.pending ? new Promise<typeof location>(() => {}) : Promise.resolve(location)) } },
+  } as unknown as Parameters<typeof createTuiRoot>[0]
+  const key = createTuiRoot(ctx)
+  await settle()
+  return key()
 }
 
 const texts = (key: string): string[] => store.active(key).map((idea) => idea.text)
+
+/** Ключ, который TUI обязана назвать (в отличие от случая «ответ хоста ещё не пришёл»). */
+function known(key: string | undefined): string {
+  if (key === undefined) throw new Error("TUI не резолвила корень")
+  return key
+}
 
 describe("store root: server and TUI", () => {
   test("in a git repo the server and the TUI give a subdirectory one store key", async () => {
@@ -90,7 +111,7 @@ describe("store root: server and TUI", () => {
     await serverAdd(sub, "идея из подкаталога")
 
     // Assert — пикер и сайдбар читают тот же стор; в подкаталоге ничего не создано
-    const key = tuiKey(sub)
+    const key = known(await tuiKey(sub))
     expect(key).toBe(gitToplevel(sub))
     expect(texts(key)).toEqual(["идея из подкаталога"])
     await expect(fs.access(path.join(sub, ".opencode"))).rejects.toThrow()
@@ -104,9 +125,91 @@ describe("store root: server and TUI", () => {
     await serverAdd(dir, "идея вне git")
 
     // Assert
-    const key = tuiKey(dir)
+    const key = known(await tuiKey(dir))
     expect(key).toBe(dir)
     expect(texts(key)).toEqual(["идея вне git"])
+  })
+})
+
+describe("store root: корень, резолвленный хостом (location.project.directory)", () => {
+  test("the server takes the host's root as is and does not call git", async () => {
+    // Arrange — хост назвал корнем другую директорию: git ответил бы иначе
+    const repo = await tmpDir("idea-inbox-root-host-")
+    execSync("git init -q", { cwd: repo })
+    const declared = await tmpDir("idea-inbox-root-declared-")
+    const git = spyOn(childProcess, "execSync")
+
+    // Контроль шпиона: резолвер без хоста как раз зовёт git
+    createRoot(() => repo)()
+    expect(git).toHaveBeenCalledTimes(1)
+    git.mockClear()
+
+    // Act
+    await serverAdd(repo, "идея по корню хоста", declared)
+
+    // Assert
+    expect(git).not.toHaveBeenCalled()
+    expect(texts(declared)).toEqual(["идея по корню хоста"])
+  })
+
+  test("a subdirectory of an hg repository: the server and the TUI give one store key", async () => {
+    // Arrange — общий резолвер здесь разошёлся бы: подкаталог не git, и TUI получила бы подкаталог
+    const hgRoot = await tmpDir("idea-inbox-root-hg-")
+    await fs.mkdir(path.join(hgRoot, ".hg"))
+    const sub = path.join(hgRoot, "pkg")
+    await fs.mkdir(sub)
+    await serverAdd(sub, "идея из подкаталога hg", hgRoot)
+
+    // Act
+    const key = await tuiKey(sub, { project: hgRoot })
+
+    // Assert
+    expect(createRoot(() => sub)()).toBe(sub)
+    expect(key).toBe(hgRoot)
+    expect(texts(hgRoot)).toEqual(["идея из подкаталога hg"])
+  })
+
+  test("until the host answers the TUI key is unknown — it does not guess from the directory", async () => {
+    const dir = await tmpDir("idea-inbox-root-pending-")
+
+    // Act
+    const key = await tuiKey(dir, { pending: true })
+
+    // Assert
+    expect(key).toBeUndefined()
+  })
+
+  test("a host without project.directory leaves both sides on the shared resolver", async () => {
+    // Arrange
+    const repo = await tmpDir("idea-inbox-root-noproject-")
+    execSync("git init -q", { cwd: repo })
+    const sub = path.join(repo, "packages", "app")
+    await fs.mkdir(sub, { recursive: true })
+    await serverAdd(sub, "идея без поля project")
+
+    // Act
+    const key = known(await tuiKey(sub))
+
+    // Assert
+    expect(key).toBe(gitToplevel(sub))
+    expect(texts(key)).toEqual(["идея без поля project"])
+  })
+
+  test("the resolver follows the host root once it is known; an unset host root gives the cwd", () => {
+    // Arrange
+    let host: string | null = null
+    const root = createRoot(() => "/not/a/repo", () => host)
+    expect(root()).toBe("/not/a/repo")
+
+    // Act — ответ хоста пришёл позже
+    host = "/declared/by/host"
+
+    // Assert
+    expect(root()).toBe("/declared/by/host")
+    for (const unset of ["/", ""]) {
+      host = unset
+      expect(root()).toBe(process.cwd())
+    }
   })
 })
 
