@@ -5,6 +5,14 @@ import { create as createCommands } from "./commands.js"
 import { create } from "./tools.js"
 
 /**
+ * Типы событий, которые обрабатывает цикл насоса. Подписка — только на них:
+ * без фильтра хост доставляет плагину всю шину (message.part.updated и т.п.),
+ * которую цикл всё равно отбрасывает. Сторож-тест сверяет список с ветками
+ * цикла в этом файле.
+ */
+export const EVENT_TYPES = ["session.execution.succeeded", "session.deleted"] as const
+
+/**
  * Переводит идеи привязанной сессии: succeeded → done, deleted → обратно
  * в pending. Оба события трогают только идеи in_progress — done и
  * documented уже история, удаление сессии их не откатывает.
@@ -64,7 +72,7 @@ export default Plugin.define({
     // останавливает цикл.
     const controller = new AbortController()
     const pump = (async () => {
-      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+      for await (const event of ctx.event.subscribe({ types: [...EVENT_TYPES], signal: controller.signal })) {
         // Стор может быть временно недоступен (конкурентная запись → BUSY
         // после таймаута): событие не должно ронять цикл — статус доедет
         // следующим событием или явным /ideas done <id>.

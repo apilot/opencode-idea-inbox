@@ -24,12 +24,26 @@ afterEach(async () => {
 /** Событие шины V2: {type, data}. */
 type BusEvent = { type: string; data?: unknown }
 
-/** Управляемая шина: push кормит итератор subscribe, close завершает цикл. */
+/** Опции subscribe, которые плагин передал шине. */
+interface SubscribeOptions {
+  signal?: AbortSignal
+  types?: readonly string[]
+}
+
+/**
+ * Управляемая шина: push кормит итератор subscribe, close завершает цикл.
+ * Как настоящий EventDomain: после subscribe с types доставляет только их —
+ * событие не из фильтра до цикла плагина не доходит.
+ */
 function eventBus() {
   const queue: BusEvent[] = []
   const waiters: ((result: IteratorResult<BusEvent>) => void)[] = []
+  const subscriptions: SubscribeOptions[] = []
+  let types: readonly string[] | undefined
   return {
+    subscriptions,
     push(event: BusEvent): void {
+      if (types !== undefined && !types.includes(event.type)) return
       const resolve = waiters.shift()
       if (resolve !== undefined) resolve({ value: event, done: false })
       else queue.push(event)
@@ -37,7 +51,9 @@ function eventBus() {
     close(): void {
       while (waiters.length > 0) waiters.shift()!({ value: undefined, done: true })
     },
-    subscribe(options: { signal?: AbortSignal } = {}) {
+    subscribe(options: SubscribeOptions = {}) {
+      subscriptions.push(options)
+      types = options.types
       // cleanup() плагина абортит сигнал — шина обязана завершить итерацию,
       // как это делает настоящий EventDomain
       options.signal?.addEventListener("abort", () => this.close(), { once: true })
@@ -111,7 +127,7 @@ async function harness(directory: string) {
         return registration()
       },
     },
-    event: { subscribe: (options: { signal?: AbortSignal }) => bus.subscribe(options) },
+    event: { subscribe: (options: SubscribeOptions) => bus.subscribe(options) },
     session: {
       create: async () => ({ id: SESSION }),
       prompt: async () => ({}),
@@ -178,6 +194,24 @@ describe("setup", () => {
 
     // Assert — цикл событий мёртв, статус не тронут
     expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+  })
+})
+
+describe("подписка на шину", () => {
+  test("фильтр types — ровно те типы событий, которые обрабатывает цикл (K8)", async () => {
+    // Arrange — типы берутся из исходника цикла, а не из константы плагина:
+    // новая ветка `event.type === "…"` без записи в фильтр роняет сторож
+    const worktree = await root()
+    const source = await fs.readFile(new URL("../src/server/index.ts", import.meta.url), "utf8")
+    const handled = [...source.matchAll(/event\.type === "([a-z.]+)"/g)].map((match) => match[1]!)
+
+    // Act
+    const h = await harness(worktree)
+
+    // Assert — без фильтра хост доставил бы плагину все события шины
+    const types = h.bus.subscriptions[0]?.types
+    expect(types).toBeDefined()
+    expect([...types!].sort()).toEqual([...new Set(handled)].sort())
   })
 })
 
