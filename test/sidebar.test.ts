@@ -7,7 +7,11 @@ import { testRender } from "@opentui/solid"
 import { createStore, produce } from "solid-js/store/dist/store.js"
 import type { Plugin } from "@opencode/plugin/tui"
 import { register } from "../src/tui/sidebar.js"
+import { create as createTuiRoot, type Listener, type Root } from "../src/tui/root.js"
 import * as store from "../src/store.js"
+
+/** Корень, известный сразу: готовность адаптера проверена в test/root.test.ts, здесь она не нужна. */
+const ready = (read: () => string | undefined): Root => Object.assign(read, { subscribe: (): (() => void) => () => {} })
 
 /**
  * Живой рендер-тест сайдбара: настоящий @opentui/solid-рендер (testRender),
@@ -110,7 +114,7 @@ describe("сайдбар: живой рендер бэклога", () => {
     const dir = await root()
     store.add(dir, "уже в бэклоге")
     const { ctx, claims } = stubTui()
-    const off = register(ctx, () => dir, { pollMs: 25 })
+    const off = register(ctx, ready(() => dir), { pollMs: 25 })
     const tui = await testRender(() => claims[0]!.render() as never)
     renders.push({ dispose: () => tui.renderer.destroy() })
 
@@ -133,7 +137,7 @@ describe("сайдбар: живой рендер бэклога", () => {
     const dir = await root()
     const idea = store.add(dir, "временная мысль")
     const { ctx, claims } = stubTui()
-    const off = register(ctx, () => dir, { pollMs: 25 })
+    const off = register(ctx, ready(() => dir), { pollMs: 25 })
     const tui = await testRender(() => claims[0]!.render() as never)
     renders.push({ dispose: () => tui.renderer.destroy() })
 
@@ -155,7 +159,7 @@ describe("сайдбар: живой рендер бэклога", () => {
     // Arrange — пустой бэклог
     const dir = await root()
     const { ctx, claims } = stubTui()
-    const off = register(ctx, () => dir, { pollMs: 25 })
+    const off = register(ctx, ready(() => dir), { pollMs: 25 })
     const tui = await testRender(() => claims[0]!.render() as never)
     renders.push({ dispose: () => tui.renderer.destroy() })
 
@@ -183,7 +187,7 @@ describe("сайдбар: живой рендер бэклога", () => {
     const dir = await root()
     store.add(dir, "уже в бэклоге")
     const { ctx, claims } = stubTui()
-    const off = register(ctx, () => dir, { pollMs: 60_000 })
+    const off = register(ctx, ready(() => dir), { pollMs: 60_000 })
     const tui = await testRender(() => claims[0]!.render() as never)
     renders.push({ dispose: () => tui.renderer.destroy() })
 
@@ -215,7 +219,7 @@ describe("сайдбар: обновление по событиям выпол�
   /** Сайдбар смонтирован, poll недоступен (60 с): кадр меняет только событие. */
   async function mount(dir: string) {
     const { ctx, claims, bus } = stubTui()
-    const off = register(ctx, () => dir, { pollMs: 60_000 })
+    const off = register(ctx, ready(() => dir), { pollMs: 60_000 })
     const tui = await testRender(() => claims[0]!.render() as never)
     renders.push({ dispose: () => tui.renderer.destroy() })
     const frame = async (): Promise<string> => {
@@ -269,5 +273,64 @@ describe("сайдбар: обновление по событиям выпол�
     expect(after).toMatch(/Idea Inbox \(1\)/)
     expect(after).not.toContain("вторая идея")
     expect([...bus.unsubscribed].sort()).toEqual(expectedTypes)
+  })
+})
+
+describe("сайдбар: готовность корня", () => {
+  test("бэклог появляется в кадре, как только хост назвал корень, — не ждя poll-тика", async () => {
+    // Arrange — идея уже в сторе; poll недоступен (60 с); хост ещё не ответил.
+    // Настоящий адаптер корня: синхронный root маскировал бы дефект (см. test/root.test.ts).
+    const dir = await root()
+    store.add(dir, "уже в бэклоге")
+    let answer!: (location: { directory: string; project: { id: string; directory: string } }) => void
+    const host = {
+      location: { directory: dir },
+      client: {
+        location: {
+          get: () => new Promise<{ directory: string; project: { id: string; directory: string } }>((resolve) => void (answer = resolve)),
+        },
+      },
+    }
+    const { ctx, claims } = stubTui()
+    const full = { ...ctx, ...host } as unknown as Plugin.Context
+    const off = register(full, createTuiRoot(full), { pollMs: 60_000 })
+    const tui = await testRender(() => claims[0]!.render() as never)
+    renders.push({ dispose: () => tui.renderer.destroy() })
+
+    // До ответа хоста ключ неизвестен — идеи в кадре нет
+    await tui.flush()
+    expect(tui.captureCharFrame()).not.toContain("уже в бэклоге")
+
+    // Act — хост назвал корень
+    answer({ directory: dir, project: { id: "prj", directory: dir } })
+    await sleep(10)
+    await tui.flush()
+
+    // Assert — кадр обновился без poll-тика
+    const frame = tui.captureCharFrame()
+    expect(frame).toContain("уже в бэклоге")
+    expect(frame).toMatch(/Idea Inbox \(1\)/)
+    off()
+  })
+
+  test("dispose снимает подписку на корень", async () => {
+    // Arrange — корень, который считает подписчиков
+    const dir = await root()
+    const listeners = new Set<Listener>()
+    const key = Object.assign(() => dir, {
+      subscribe: (listener: Listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }) satisfies Root
+    const { ctx } = stubTui()
+
+    // Act
+    const off = register(ctx, key)
+
+    // Assert — подписка была и снята выгрузкой
+    expect(listeners.size).toBe(1)
+    off()
+    expect(listeners.size).toBe(0)
   })
 })

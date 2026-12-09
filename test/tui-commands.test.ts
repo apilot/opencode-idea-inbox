@@ -10,6 +10,7 @@ import { createTestKeymap } from "@opentui/keymap/testing"
 import { testRender, type JSX } from "@opentui/solid"
 import { register } from "../src/tui/commands.js"
 import { createLayer } from "../src/tui/preview.js"
+import { create as createTuiRoot, type Listener, type Root } from "../src/tui/root.js"
 import * as store from "../src/store.js"
 
 /**
@@ -178,16 +179,19 @@ const byId = (snapshot: LayerSnapshot, id: string): LayerCommand => {
 /** run()-колбэки асинхронны внутри — даём микротаскам прокрутиться. */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 10))
 
-/** Ответ сервера на mission-промт, разрешаемый руками теста. */
-function deferred(): { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void } {
-  let resolve!: () => void
+/** Ответ сервера (или хоста), разрешаемый руками теста. */
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void } {
+  let resolve!: (value: T) => void
   let reject!: (error: unknown) => void
-  const promise = new Promise<void>((res, rej) => {
+  const promise = new Promise<T>((res, rej) => {
     resolve = res
     reject = rej
   })
   return { promise, resolve, reject }
 }
+
+/** Корень, известный сразу: готовность адаптера проверена в test/root.test.ts, здесь она не нужна. */
+const ready = (read: () => string | undefined): Root => Object.assign(read, { subscribe: (): (() => void) => () => {} })
 
 const ids = (snapshot: LayerSnapshot): string[] => snapshot.commands.map((command) => command.id)
 
@@ -201,7 +205,7 @@ describe("keymap-слой", () => {
     const stub = stubTui()
 
     // Act
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
     const snapshot = layer(stub)
 
     // Assert — состав, порядок и биндинги
@@ -226,7 +230,7 @@ describe("keymap-слой", () => {
     const dir = await root()
     const stub = stubTui()
 
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     expect(stub.factories).toHaveLength(1)
     expect(ids(layer(stub))).toEqual(["idea-inbox.open", "idea-inbox.capture", "idea-inbox.remove"])
@@ -238,7 +242,7 @@ describe("keymap-слой", () => {
     const dir = await root()
     const idea = store.add(dir, "переживёт статусы")
     const stub = stubTui()
-    const off = register(stub.ctx, () => dir, { pollMs: 20 })
+    const off = register(stub.ctx, ready(() => dir), { pollMs: 20 })
     expect(ids(layer(stub))).toContain(`idea-inbox.take.${idea.id}`)
 
     // Act 1 — pending → in_progress: сигнатура не меняется, слой не трогаем
@@ -253,6 +257,48 @@ describe("keymap-слой", () => {
 
     off()
   })
+
+  test("ответ хоста о корне доезжает до слоя сразу, не ждя poll-тика", async () => {
+    // Arrange — идея уже в сторе; poll недоступен (60 с); хост ещё не назвал корень
+    const dir = await root()
+    const idea = store.add(dir, "уже в бэклоге")
+    const host = deferred<{ directory: string; project: { id: string; directory: string } }>()
+    const stub = stubTui()
+    const ctx = { ...stub.ctx, location: { directory: dir }, client: { location: { get: () => host.promise } } } as unknown as Plugin.Context
+    const off = register(ctx, createTuiRoot(ctx), { pollMs: 60_000 })
+
+    // До ответа хоста ключ неизвестен — take-команд нет
+    expect(ids(layer(stub))).not.toContain(`idea-inbox.take.${idea.id}`)
+
+    // Act — хост назвал корень
+    host.resolve({ directory: dir, project: { id: "prj", directory: dir } })
+    await settle()
+
+    // Assert — слой перестроен без poll-тика
+    expect(ids(layer(stub))).toContain(`idea-inbox.take.${idea.id}`)
+    off()
+  })
+
+  test("dispose снимает подписку на корень", async () => {
+    // Arrange — корень, который считает подписчиков
+    const dir = await root()
+    const listeners = new Set<Listener>()
+    const key = Object.assign(() => dir, {
+      subscribe: (listener: Listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }) satisfies Root
+    const stub = stubTui()
+
+    // Act
+    const off = register(stub.ctx, key)
+
+    // Assert — подписка была и снята выгрузкой
+    expect(listeners.size).toBe(1)
+    off()
+    expect(listeners.size).toBe(0)
+  })
 })
 
 describe("take", () => {
@@ -262,7 +308,7 @@ describe("take", () => {
     const idea = store.add(dir, "задача из пикера")
     const stub = stubTui()
 
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     // Act
     byId(layer(stub), `idea-inbox.take.${idea.id}`).run()
@@ -290,7 +336,7 @@ describe("take", () => {
     const idea = store.add(dir, "падающий сабмит")
     const stub = stubTui({ promptFails: true })
 
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     // Act
     byId(layer(stub), `idea-inbox.take.${idea.id}`).run()
@@ -309,7 +355,7 @@ describe("take", () => {
     const dir = await root()
     const idea = store.add(dir, "уже выполнена")
     const stub = stubTui()
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     // Act — статус сменился, слой не перестроен (guard должен перехватить)
     store.update(dir, idea.id, { status: "done" })
@@ -328,7 +374,7 @@ describe("take", () => {
     const idea = store.add(dir, "некуда отправлять")
     const stub = stubTui()
     stub.answers.route = { type: "home" }
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), `idea-inbox.take.${idea.id}`).run()
     await settle()
@@ -345,7 +391,7 @@ describe("take", () => {
     const idea = store.add(dir, "миссия в полёте")
     const response = deferred()
     const stub = stubTui({ promptPending: () => response.promise })
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
     byId(layer(stub), `idea-inbox.take.${idea.id}`).run()
     expect(stub.prompts).toHaveLength(1)
 
@@ -365,7 +411,7 @@ describe("take", () => {
     const idea = store.add(dir, "обречённая миссия")
     const response = deferred()
     const stub = stubTui({ promptPending: () => response.promise })
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
     byId(layer(stub), `idea-inbox.take.${idea.id}`).run()
 
     // Act
@@ -386,7 +432,7 @@ describe("capture (<leader>z, dialog.prompt)", () => {
     const dir = await root()
     const stub = stubTui()
     stub.answers.prompt = "  записанная мысль  "
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.capture").run()
     await settle()
@@ -404,7 +450,7 @@ describe("capture (<leader>z, dialog.prompt)", () => {
     const dir = await root()
     const stub = stubTui()
     stub.answers.prompt = "   "
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.capture").run()
     await settle()
@@ -420,7 +466,7 @@ describe("capture (<leader>z, dialog.prompt)", () => {
     let dir = await root()
     const stub = stubTui()
     stub.answers.prompt = "обречена"
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
     dir = "/proc/idea-inbox-cannot-exist"
 
     byId(layer(stub), "idea-inbox.capture").run()
@@ -436,7 +482,7 @@ describe("open (пикер бэклога)", () => {
   test("полностью пустой бэклог — toast, диалог не открывается", async () => {
     const dir = await root()
     const stub = stubTui()
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
@@ -454,7 +500,7 @@ describe("open (пикер бэклога)", () => {
     store.update(dir, done.id, { status: "done" })
     const stub = stubTui()
     stub.answers.selectQueue = [undefined, "__remove__", undefined]
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     // Act 1 — пикер открыт: три пункта удаления, идей нет
     byId(layer(stub), "idea-inbox.open").run()
@@ -493,7 +539,7 @@ describe("open (пикер бэклога)", () => {
     const stub = stubTui()
     stub.answers.select = "__done__"
     stub.answers.confirm = true
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
@@ -512,7 +558,7 @@ describe("open (пикер бэклога)", () => {
     const stub = stubTui()
     stub.answers.select = "__done__"
     stub.answers.confirm = true
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
@@ -534,7 +580,7 @@ describe("open (пикер бэклога)", () => {
     const stub = stubTui()
     stub.answers.select = "__clearall__"
     stub.answers.confirm = true
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
@@ -561,7 +607,7 @@ describe("open (пикер бэклога)", () => {
         const stub = stubTui()
         stub.answers.select = "__clearall__"
         stub.answers.confirm = true
-        const off = register(stub.ctx, () => current)
+        const off = register(stub.ctx, ready(() => current))
 
         // Act — диалог открыт, confirm дан; корень стал негодным до ответа
         byId(layer(stub), "idea-inbox.open").run()
@@ -585,7 +631,7 @@ describe("open (пикер бэклога)", () => {
     store.add(dir, "в работе").id // вторая тоже pending — порядок списка не важен
     const stub = stubTui()
     stub.answers.select = idea.id
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
@@ -604,7 +650,7 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
   test("пустой список — toast, диалог не открывается", async () => {
     const dir = await root()
     const stub = stubTui()
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.remove").run()
     await settle()
@@ -623,7 +669,7 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
     store.update(dir, running.id, { status: "in_progress" })
     const stub = stubTui()
     stub.answers.select = undefined
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.remove").run()
     await settle()
@@ -653,7 +699,7 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
     const second = store.add(dir, "вторая")
     const stub = stubTui()
     stub.answers.selectQueue = [first.id, second.id, undefined]
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.remove").run()
     await settle()
@@ -694,7 +740,7 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
     const idea = store.add(dir, "единственная")
     const stub = stubTui()
     stub.answers.selectQueue = [idea.id, idea.id, undefined]
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.remove").run()
     await settle()
@@ -715,7 +761,7 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
     const stub = stubTui()
     stub.answers.selectQueue = [first.id, second.id, "__commit__"]
     stub.answers.confirm = true
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.remove").run()
     await settle()
@@ -735,7 +781,7 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
     const stub = stubTui()
     stub.answers.selectQueue = ["__commit__"]
     stub.answers.confirm = true
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.remove").run()
     await settle()
@@ -756,7 +802,7 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
     const stub = stubTui()
     stub.answers.selectQueue = [idea.id, "__commit__"]
     stub.answers.confirm = false
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.remove").run()
     await settle()
@@ -813,7 +859,7 @@ describe("space-превью идеи (оба пикера)", () => {
     store.add(dir, "идея")
     const stub = stubTui()
     stub.answers.selectQueue = ["__remove__", undefined]
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     // Act — пикер бэклога, затем «Delete ideas…»
     byId(layer(stub), "idea-inbox.open").run()
@@ -834,7 +880,7 @@ describe("space-превью идеи (оба пикера)", () => {
     const idea = store.add(dir, "идея для превью")
     const stub = stubTui()
     stub.answers.select = undefined
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
@@ -868,7 +914,7 @@ describe("space-превью идеи (оба пикера)", () => {
     const idea = store.add(dir, "идея для превью")
     const stub = stubTui()
     stub.answers.select = undefined
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
@@ -893,7 +939,7 @@ describe("space-превью идеи (оба пикера)", () => {
     const idea = store.add(dir, "идея для превью")
     const stub = stubTui()
     stub.answers.select = undefined
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
 
@@ -921,7 +967,7 @@ describe("space-превью идеи (оба пикера)", () => {
     const idea = store.add(dir, "идея для превью")
     const stub = stubTui()
     stub.answers.select = undefined
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
     openPreviewOf(stub, idea.id)
@@ -945,7 +991,7 @@ describe("space-превью идеи (оба пикера)", () => {
     const neighbour = store.add(dir, "соседняя")
     const stub = stubTui()
     stub.answers.selectQueue = [markedIdea.id, undefined]
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
 
     byId(layer(stub), "idea-inbox.remove").run()
     await settle()
@@ -990,7 +1036,7 @@ describe("биндинги плагина на парсере хоста", () =>
     store.add(dir, "идея")
     const stub = stubTui()
     stub.answers.selectQueue = ["__remove__", undefined]
-    const off = register(stub.ctx, () => dir)
+    const off = register(stub.ctx, ready(() => dir))
     byId(layer(stub), "idea-inbox.open").run()
     await settle()
     expect(stub.dialogs.select).toHaveLength(2)

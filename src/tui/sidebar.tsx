@@ -5,6 +5,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import * as store from "../store.js"
 import { glyph, trim, type Idea, type IdeaStatus } from "../types.js"
 import { BUILD, create as createDiag } from "./diag.js"
+import type { Root } from "./root.js"
 
 const LIMIT = 36
 const POLL_MS = 2000
@@ -39,11 +40,7 @@ function color(status: IdeaStatus, theme: Plugin.Context["theme"]): RGBA {
  * JSX-функций трекаются эффектами того же экземпляра solid, что и рендер.
  * opts.pollMs переопределяется в тестах.
  */
-export function register(
-  ctx: Plugin.Context,
-  root: () => string | undefined,
-  opts: { pollMs?: number } = {},
-): () => void {
+export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: number } = {}): () => void {
   const diag = createDiag(root)
   diag.log("sb.register", { build: BUILD })
   const [state, setState] = ctx.storage.memory("idea-inbox.sidebar", { initial: { ideas: [] as Idea[] } })
@@ -87,6 +84,9 @@ export function register(
   refresh()
   const timer = setInterval(refresh, opts.pollMs ?? POLL_MS)
   const offs = EXECUTION_EVENTS.map((type) => ctx.data.on(type, refresh))
+  // Корень стал известен (хост ответил) или сменился — кадр обновляется
+  // сразу, не дожидаясь тика опроса.
+  const offRoot = root.subscribe(refresh)
 
   const unregister = ctx.ui.slot({
     append: "sidebar.content",
@@ -125,6 +125,7 @@ export function register(
 
   return () => {
     diag.log("sb.unregister", {})
+    offRoot()
     offs.forEach((off) => off())
     clearInterval(timer)
     try {

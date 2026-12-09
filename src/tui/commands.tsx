@@ -4,6 +4,7 @@ import * as store from "../store.js"
 import { glyph, trim, type Idea } from "../types.js"
 import { BUILD, create as createDiag } from "./diag.js"
 import { Preview } from "./preview.js"
+import type { Root } from "./root.js"
 
 const LIMIT = 60
 const POLL_MS = 2000
@@ -33,11 +34,7 @@ function findIdea(worktree: string, id: string): Idea | undefined {
  *
  * opts.pollMs — интервал poll-тика; переопределяется в тестах.
  */
-export function register(
-  ctx: Plugin.Context,
-  root: () => string | undefined,
-  opts: { pollMs?: number } = {},
-): () => void {
+export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: number } = {}): () => void {
   const diag = createDiag(root)
   diag.log("cmd.register", { build: BUILD })
 
@@ -87,6 +84,9 @@ export function register(
 
   tick()
   const timer = setInterval(tick, opts.pollMs ?? POLL_MS)
+  // Корень стал известен (хост ответил) или сменился — слой перестраивается
+  // сразу, не дожидаясь тика опроса.
+  const offRoot = root.subscribe(tick)
 
   const mission = (idea: Idea): string =>
     [
@@ -485,6 +485,7 @@ export function register(
   return () => {
     diag.log("cmd.unregister", {})
     alive = false
+    offRoot()
     offLayer()
     clearInterval(timer)
   }

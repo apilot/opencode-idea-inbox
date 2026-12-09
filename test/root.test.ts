@@ -73,20 +73,54 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-/** Что TUI узнаёт о корне от хоста: project — названный хостом корень; pending — ответ ещё не пришёл. */
+/** Ответ location.get, разрешаемый руками теста: resolve — хост назвал корень, reject — запрос упал. */
+interface HostRequest {
+  /** Базовая директория, к которой привязан вопрос. */
+  asked: string | undefined
+  resolve: (location: { directory: string; project?: { id: string; directory: string } }) => void
+  reject: (error: unknown) => void
+}
+
+/**
+ * Стаб хоста под TUI-адаптером: базовая директория — ctx.location (тест
+ * меняет её на лету через move), каждый location.get — управляемый промис.
+ */
+function stubHost(directory: string) {
+  let current = directory
+  const requests: HostRequest[] = []
+  const ctx = {
+    get location() {
+      return { directory: current }
+    },
+    client: {
+      location: {
+        get: (input?: { location?: { directory?: string } }) =>
+          new Promise((resolve, reject) => {
+            requests.push({ asked: input?.location?.directory, resolve, reject })
+          }),
+      },
+    },
+  } as unknown as Parameters<typeof createTuiRoot>[0]
+  return { ctx, requests, move: (directory: string): void => void (current = directory) }
+}
+
+/** Что TUI узнаёт о корне от хоста: project — названный хостом корень; pending — ответ ещё не пришёл; failed — запрос упал. */
 interface Host {
   project?: string
   pending?: boolean
+  failed?: boolean
 }
 
 /** Ключ стора TUI над директорией проекта — тот же root, что получают пикер и сайдбар. */
-const tuiKey = async (directory: string | undefined, host: Host = {}): Promise<string | undefined> => {
-  const location = { directory, project: host.project === undefined ? undefined : { id: "prj", directory: host.project } }
-  const ctx = {
-    location: directory === undefined ? undefined : { directory },
-    client: { location: { get: () => (host.pending ? new Promise<typeof location>(() => {}) : Promise.resolve(location)) } },
-  } as unknown as Parameters<typeof createTuiRoot>[0]
-  const key = createTuiRoot(ctx)
+const tuiKey = async (directory: string, host: Host = {}): Promise<string | undefined> => {
+  const stub = stubHost(directory)
+  const key = createTuiRoot(stub.ctx)
+  key()
+  const request = stub.requests[0]!
+  if (host.failed) request.reject(new Error("host is down"))
+  else if (!host.pending) {
+    request.resolve({ directory, project: host.project === undefined ? undefined : { id: "prj", directory: host.project } })
+  }
   await settle()
   return key()
 }
@@ -177,6 +211,97 @@ describe("store root: корень, резолвленный хостом (locat
 
     // Assert
     expect(key).toBeUndefined()
+  })
+
+  test("the TUI asks the host about its own base directory", async () => {
+    const dir = await tmpDir("idea-inbox-root-bound-")
+    const stub = stubHost(dir)
+    const key = createTuiRoot(stub.ctx)
+
+    // Act
+    key()
+
+    // Assert — вопрос привязан к базовой директории, а не к локации по умолчанию хоста
+    expect(stub.requests.map((request) => request.asked)).toEqual([dir])
+  })
+
+  test("a changed location is asked again: the key waits for the new answer, the old one is ignored", async () => {
+    // Arrange — вопрос о первой локации висит без ответа
+    const first = await tmpDir("idea-inbox-root-move-a-")
+    const second = await tmpDir("idea-inbox-root-move-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+
+    // Act — локация сменилась до ответа
+    stub.move(second)
+
+    // Assert — новый вопрос о новой директории; ключ неизвестен, пока нет ответа
+    expect(key()).toBeUndefined()
+    expect(stub.requests.map((request) => request.asked)).toEqual([first, second])
+
+    // Поздний ответ на первый вопрос не принимается
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    expect(key()).toBeUndefined()
+
+    // Ответ на актуальный вопрос — принят
+    stub.requests[1]!.resolve({ directory: second, project: { id: "prj", directory: "/declared/second" } })
+    await settle()
+    expect(key()).toBe("/declared/second")
+  })
+
+  test("a failed question leaves the TUI on the shared resolver", async () => {
+    // Arrange
+    const repo = await tmpDir("idea-inbox-root-failed-")
+    execSync("git init -q", { cwd: repo })
+
+    // Act
+    const key = await tuiKey(repo, { failed: true })
+
+    // Assert
+    expect(key).toBe(gitToplevel(repo))
+  })
+
+  test("listeners are told when the answer lands or changes — and never after unsubscribe", async () => {
+    // Arrange
+    const first = await tmpDir("idea-inbox-root-listen-a-")
+    const second = await tmpDir("idea-inbox-root-listen-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    let told = 0
+    const off = key.subscribe(() => {
+      told++
+    })
+
+    // Act 1 — ответ хоста пришёл
+    expect(told).toBe(0)
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+
+    // Assert — одно уведомление; чтение без нового ответа не уведомляет
+    expect(told).toBe(1)
+    key()
+    expect(told).toBe(1)
+
+    // Act 2 — локация сменилась: тишина, пока нет ответа; ответ — второе уведомление
+    stub.move(second)
+    key()
+    expect(told).toBe(1)
+    stub.requests[1]!.resolve({ directory: second, project: { id: "prj", directory: "/declared/second" } })
+    await settle()
+    expect(told).toBe(2)
+
+    // Act 3 — отписка: новые ответы больше не доходят
+    off()
+    stub.move(first)
+    key()
+    stub.requests[2]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+
+    // Assert
+    expect(told).toBe(2)
   })
 
   test("a host without project.directory leaves both sides on the shared resolver", async () => {
