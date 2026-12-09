@@ -176,7 +176,7 @@ export function register(
    * оно не задевает: onClose в show не передаётся.
    */
   const previewAction = (worktree: string | undefined, reopen: (id: string) => void) => ({
-    bind: "<space>",
+    bind: "space",
     title: "Preview",
     selection: "required" as const,
     onTrigger: (value: string) => {

@@ -91,7 +91,7 @@ export const createLayer = (opts: {
     mode: "modal",
     commands: [
       { ...back, id: "idea-inbox.preview.escape", bind: "escape" },
-      { ...back, id: "idea-inbox.preview.back", bind: "<space>" },
+      { ...back, id: "idea-inbox.preview.back", bind: "space" },
       ...scrollCommands(opts.scroll),
     ],
   }

@@ -105,7 +105,7 @@ describe("превью идеи — чистые фабрики", () => {
     for (const command of scrollCommands(() => undefined)) expect(() => command.run()).not.toThrow()
   })
 
-  test("слой превью: mode modal; escape и <space> закрывают через переданный close", () => {
+  test("слой превью: mode modal; escape и space закрывают через переданный close", () => {
     // Arrange
     let closed = 0
     const layer = createLayer({ scroll: () => undefined, close: () => {
@@ -117,13 +117,13 @@ describe("превью идеи — чистые фабрики", () => {
 
     // Act
     run("escape")
-    run("<space>")
+    run("space")
 
     // Assert
     expect(layer.mode).toBe("modal")
     expect(layer.commands.map((command) => command.bind)).toEqual([
       "escape",
-      "<space>",
+      "space",
       "up",
       "down",
       "pageup",
@@ -164,7 +164,7 @@ describe("превью идеи — рендер", () => {
     setup = undefined
   })
 
-  test("слой modal создаётся в теле компонента; escape и <space>: clear сразу, reopen — микротаском", async () => {
+  test("слой modal создаётся в теле компонента; escape и space: clear сразу, reopen — микротаском", async () => {
     // Arrange
     const stub = stubContext()
     setup = await testRender(() => <Preview ctx={stub.ctx} idea={idea} reopen={stub.reopen} />, {
@@ -179,7 +179,7 @@ describe("превью идеи — рендер", () => {
 
     // Act
     stub.command("escape").run()
-    stub.command("<space>").run()
+    stub.command("space").run()
     expect(stub.closed()).toBe(2)
     // Возврат в пикер отложен: clear() хоста завершается раньше reopen
     expect(stub.reopened()).toBe(0)

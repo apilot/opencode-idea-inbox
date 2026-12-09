@@ -5,8 +5,11 @@ import path from "node:path"
 import { createStore, produce } from "solid-js/store/dist/store.js"
 import type { TestRendererSetup } from "@opentui/core/testing"
 import type { Plugin } from "@opencode/plugin/tui"
+import { registerTimedLeader } from "@opentui/keymap/addons"
+import { createTestKeymap } from "@opentui/keymap/testing"
 import { testRender, type JSX } from "@opentui/solid"
 import { register } from "../src/tui/commands.js"
+import { createLayer } from "../src/tui/preview.js"
 import * as store from "../src/store.js"
 
 /**
@@ -684,7 +687,7 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
 
 /** Space-action пикера — по нему открывается превью подсвеченной идеи. */
 const spaceAction = (args: unknown): unknown =>
-  (args as { actions?: { bind: string }[] }).actions?.find((candidate) => candidate.bind === "<space>")
+  (args as { actions?: { bind: string }[] }).actions?.find((candidate) => candidate.bind === "space")
 
 /** Последний элемент, который плагин отдал в dialog.show(). */
 const lastPreview = (stub: ReturnType<typeof stubTui>): { render: () => unknown } => {
@@ -718,7 +721,7 @@ const openPreviewOf = (stub: ReturnType<typeof stubTui>, id: string): void => {
 }
 
 describe("space-превью идеи (оба пикера)", () => {
-  test("в обоих пикерах есть action «Preview» с bind <space>", async () => {
+  test("в обоих пикерах есть action «Preview» с bind space", async () => {
     // Arrange — pending-идея, чтобы пикер бэклога открылся
     const dir = await root()
     store.add(dir, "идея")
@@ -733,7 +736,7 @@ describe("space-превью идеи (оба пикера)", () => {
 
     // Assert
     for (const args of stub.dialogs.select) {
-      expect(spaceAction(args)).toMatchObject({ bind: "<space>", title: "Preview", selection: "required" })
+      expect(spaceAction(args)).toMatchObject({ bind: "space", title: "Preview", selection: "required" })
     }
 
     off()
@@ -809,7 +812,7 @@ describe("space-превью идеи (оба пикера)", () => {
     await settle()
 
     // Act + Assert — каждый бинд закрывает превью и переоткрывает пикер
-    for (const bind of ["<space>", "escape"]) {
+    for (const bind of ["space", "escape"]) {
       const before = stub.dialogs.select.length
       openPreviewOf(stub, idea.id)
       const setup = await mountPreview(lastPreview(stub).render)
@@ -837,7 +840,7 @@ describe("space-превью идеи (оба пикера)", () => {
     await settle()
     openPreviewOf(stub, idea.id)
     const setup = await mountPreview(lastPreview(stub).render)
-    previewCommand(stub, "<space>").run()
+    previewCommand(stub, "space").run()
     expect(stub.dialogs.select).toHaveLength(1)
 
     // Act — плагин выгружен раньше, чем микротаск дошёл до reopen
@@ -866,7 +869,7 @@ describe("space-превью идеи (оба пикера)", () => {
 
     // Act — space в превью: тот же пикер, тот же набор marked
     const setup = await mountPreview(lastPreview(stub).render)
-    previewCommand(stub, "<space>").run()
+    previewCommand(stub, "space").run()
     await settle()
     await setup.dispose()
 
@@ -881,6 +884,61 @@ describe("space-превью идеи (оба пикера)", () => {
     expect(returned.current).toBe(neighbour.id)
     expect(returned.options.find((option) => option.value === markedIdea.id)?.title.startsWith("☑")).toBeTrue()
 
+    off()
+  })
+})
+
+/**
+ * Регрессия: парсер keymap молча отбрасывает биндинг с неизвестным токеном —
+ * parseKeySequence даёт [] (так пропадал bind "<space>": именованные клавиши
+ * пишутся без скобок, как их пишет хост). Все bind-строки плагина прогоняются
+ * через парсер версии хоста: стандартный парсер и токен leader, зарегистрированный
+ * так же, как это делает хост (registerTimedLeader, leader по умолчанию ctrl+x).
+ */
+describe("биндинги плагина на парсере хоста", () => {
+  test("каждый bind — статические команды, action превью в обоих пикерах, слой превью — разбирается в непустую последовательность", async () => {
+    // Arrange — keymap как у хоста; оба пикера открыты, их actions — в аргументах select
+    const harness = createTestKeymap({ defaultKeys: true })
+    registerTimedLeader(harness.keymap, { trigger: "ctrl+x", name: "leader" })
+    const dir = await root()
+    store.add(dir, "идея")
+    const stub = stubTui()
+    stub.answers.selectQueue = ["__remove__", undefined]
+    const off = register(stub.ctx, () => dir)
+    byId(layer(stub), "idea-inbox.open").run()
+    await settle()
+    expect(stub.dialogs.select).toHaveLength(2)
+
+    // Act — [источник, bind]: команды слоя плагина, слоя превью и все actions пикеров
+    const previewLayer = createLayer({ scroll: () => undefined, close: () => {} })
+    const commands = [...layer(stub).commands, ...previewLayer.commands]
+    const binds = [
+      ...commands.flatMap(({ id, bind }): [string, string][] => (typeof id === "string" && typeof bind === "string" ? [[id, bind]] : [])),
+      ...stub.dialogs.select.flatMap((args, index): [string, string][] =>
+        ((args as { actions?: { bind: string }[] }).actions ?? []).map(({ bind }) => [`пикер ${index + 1}`, bind]),
+      ),
+    ]
+
+    // Assert — парсер не отбросил ни один bind (упавшие названы по источнику)
+    const dropped = binds.filter(([, bind]) => harness.keymap.parseKeySequence(bind).length === 0)
+    expect(dropped).toEqual([])
+    // Набор bind полон — проверка выше не могла пройти «на пустом»
+    expect(binds).toEqual([
+      ["idea-inbox.open", "<leader>i"],
+      ["idea-inbox.capture", "<leader>z"],
+      ["idea-inbox.preview.escape", "escape"],
+      ["idea-inbox.preview.back", "space"],
+      ["idea-inbox.preview.up", "up"],
+      ["idea-inbox.preview.down", "down"],
+      ["idea-inbox.preview.page-up", "pageup"],
+      ["idea-inbox.preview.page-down", "pagedown"],
+      ["idea-inbox.preview.home", "home"],
+      ["idea-inbox.preview.end", "end"],
+      ["пикер 1", "space"],
+      ["пикер 2", "space"],
+    ])
+
+    harness.cleanup()
     off()
   })
 })
