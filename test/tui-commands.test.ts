@@ -493,6 +493,39 @@ describe("open (пикер бэклога)", () => {
     off()
   })
 
+  for (const unusable of ["", "/"]) {
+    test(`«Очистить всё» при негодном корне ${JSON.stringify(unusable)}: стор не тронут, мусорной базы и тоста нет`, async () => {
+      // Arrange — пикер открыт на живом корне; текущая директория процесса —
+      // пустой sandbox: именно в ней connect("") разворачивает относительный
+      // путь .opencode/idea-inbox
+      const dir = await root()
+      store.add(dir, "не должна пропасть")
+      const sandbox = await root()
+      const cwd = process.cwd()
+      process.chdir(sandbox)
+      try {
+        let current: string | undefined = dir
+        const stub = stubTui()
+        stub.answers.select = "__clearall__"
+        stub.answers.confirm = true
+        const off = register(stub.ctx, () => current)
+
+        // Act — диалог открыт, confirm дан; корень стал негодным до ответа
+        byId(layer(stub), "idea-inbox.open").run()
+        current = unusable
+        await settle()
+
+        // Assert — guard как у соседних пунктов меню: ни стора, ни тоста
+        expect(stub.toasts).toHaveLength(0)
+        expect(await fs.readdir(sandbox)).toEqual([])
+        expect(store.active(dir)).toHaveLength(1)
+        off()
+      } finally {
+        process.chdir(cwd)
+      }
+    })
+  }
+
   test("выбор pending-идеи отправляет миссию", async () => {
     const dir = await root()
     const idea = store.add(dir, "выбор из пикера")

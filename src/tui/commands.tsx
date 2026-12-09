@@ -392,7 +392,7 @@ export function register(
     if (confirmed !== true) return
     try {
       const worktree = root()
-      if (worktree === undefined) return
+      if (worktree === undefined || worktree === "" || worktree === "/") return
       const removed = store.clear(worktree)
       diag.log("cmd.clear", { removed })
       toast(`✓ List cleared — ${removed} deleted`, "info")
