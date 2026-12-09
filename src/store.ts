@@ -160,7 +160,9 @@ export function add(worktree: string, text: string, originSessionID: string | nu
     } catch (error) {
       // PK-коллизия (пространство 36^6): крайне маловероятна, но без повтора
       // превращается в несанкционированный сбой тула. Перегенерируем id.
-      if (attempt >= 4 || !/PRIMARYKEY/i.test(String(error))) throw error
+      // bun:sqlite отдаёт «SQLiteError: UNIQUE constraint failed: ideas.id»
+      // (слово PRIMARYKEY есть только в отдельном поле code).
+      if (attempt >= 4 || !/UNIQUE/i.test(String(error))) throw error
       idea.id = mint()
     }
   }

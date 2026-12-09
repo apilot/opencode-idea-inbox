@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -32,6 +32,51 @@ describe("add", () => {
     expect(idea.sessionID).toBeNull()
     expect(idea.createdAt).toBe("2026-09-13T10:00:00.000Z")
     expect(find(worktree, idea.id)?.text).toBe("первая идея")
+  })
+
+  test("re-mints the id on a primary key collision instead of failing", async () => {
+    // Arrange: 0.5 → id «idea_i»; первый add занимает его, второй обязан коллизировать
+    const worktree = await root()
+    const real = Math.random
+    const random = spyOn(Math, "random").mockImplementation(() => real())
+    random.mockReturnValueOnce(0.5)
+    const first = add(worktree, "первая")
+
+    // Act
+    random.mockReturnValueOnce(0.5)
+    let reMinted: string[] = []
+    try {
+      reMinted = [add(worktree, "вторая").id]
+    } finally {
+      random.mockRestore()
+    }
+
+    // Assert
+    expect(first.id).toBe("idea_i")
+    expect(reMinted[0]).not.toBe("idea_i")
+    expect(load(worktree).map((idea) => idea.text)).toEqual(["первая", "вторая"])
+  })
+
+  test("gives up after four re-mints and rethrows the constraint error", async () => {
+    // Arrange: каждый mint даёт занятый «idea_i»
+    const worktree = await root()
+    const random = spyOn(Math, "random").mockReturnValue(0.5)
+    const first = add(worktree, "первая")
+
+    // Act
+    let failure: unknown
+    try {
+      add(worktree, "вторая")
+    } catch (error) {
+      failure = error
+    } finally {
+      random.mockRestore()
+    }
+
+    // Assert
+    expect(first.id).toBe("idea_i")
+    expect(String(failure)).toMatch(/UNIQUE/)
+    expect(load(worktree).map((idea) => idea.text)).toEqual(["первая"])
   })
 })
 
