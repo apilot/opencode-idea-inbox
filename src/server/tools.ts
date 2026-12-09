@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { Info, Result } from "@opencode/plugin/promise/tool"
 import * as store from "../store.js"
 import { glyph, isStatus, type Idea } from "../types.js"
+import { parseArgs } from "./args.js"
 import { start, type Background, type Outcome } from "./mission.js"
 
 /** Ответ тула: строка → Result.content. */
@@ -14,24 +15,14 @@ function storeError(error: unknown): Result {
   return reply(`Ошибка хранилища idea-inbox: ${(error as Error).message}`)
 }
 
-// Входы тула приходят JSON Schema-валидированными; интерфейсы ниже —
-// локальная расшифровка формы для читаемости execute.
-interface AddInput {
-  text: string
-}
-interface ListInput {
-  status?: string
-}
-interface UpdateInput {
-  id: string
-  text: string
-}
-interface StartInput {
-  id: string
-}
+/** Хвост отказа idea_update: стор не тронут, за статусом — к команде пользователя. */
+const UNTOUCHED = "Текст идеи не изменён. Статус меняет пользователь командой `/ideas done`."
 
 /**
  * Тулы idea-inbox для агента (V2 Tool.Info: JSON Schema вход, Result-ответ).
+ *
+ * Вход каждого тула сначала проходит строгий guard (parseArgs): отказ —
+ * строка ошибки, стор такой вызов не достигает.
  *
  * Корень стора передаётся фабрикой и резолвится на каждый вызов:
  * в момент активации плагина путь может быть ещё "/" (глобальный
@@ -62,8 +53,9 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         additionalProperties: false,
       },
       async execute(raw, context) {
-        const args = raw as AddInput
-        const text = args.text.trim()
+        const parsed = parseArgs(raw, "idea_add", { required: ["text"] })
+        if (!parsed.ok) return reply(parsed.message)
+        const text = parsed.value.text.trim()
         if (text === "") return reply("Ошибка: пустой текст идеи")
 
         const worktree = root()
@@ -99,11 +91,13 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         additionalProperties: false,
       },
       async execute(raw) {
-        const args = raw as ListInput
+        const parsed = parseArgs(raw, "idea_list", { required: [], optional: ["status"] })
+        if (!parsed.ok) return reply(parsed.message)
+        const { status } = parsed.value
         const worktree = root()
         let filtered: Idea[]
         try {
-          filtered = isStatus(args.status) ? store.byStatus(worktree, args.status) : store.active(worktree)
+          filtered = isStatus(status) ? store.byStatus(worktree, status) : store.active(worktree)
         } catch (error) {
           return storeError(error)
         }
@@ -130,27 +124,22 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
       },
       async execute(raw) {
         // Хост не всегда отвергает unknown key (additionalProperties: false):
-        // лишние ключи — например status — отвергаем здесь, иначе они молча теряются.
-        const extra = Object.keys(raw as object).filter((key) => key !== "id" && key !== "text")
-        if (extra.length > 0) {
-          return reply(
-            `Ошибка: idea_update принимает только id и text, лишние ключи: ${extra.join(", ")}. ` +
-              "Текст идеи не изменён. Статус меняет пользователь командой `/ideas done`.",
-          )
-        }
-        const args = raw as UpdateInput
+        // лишние ключи — например status — отвергает guard, иначе они молча теряются.
+        const parsed = parseArgs(raw, "idea_update", { required: ["id", "text"] })
+        if (!parsed.ok) return reply(`${parsed.message} ${UNTOUCHED}`)
+        const { id, text } = parsed.value
         // Guard от обнуления: sanitize("   ") → "" молча стёр бы текст идеи (C1).
-        if (args.text === undefined || args.text.trim() === "") {
+        if (text.trim() === "") {
           return reply("Ошибка: пустой текст идеи — существующий текст не изменён")
         }
 
         let result: Idea | undefined
         try {
-          result = store.update(root(), args.id, { text: args.text })
+          result = store.update(root(), id, { text })
         } catch (error) {
           return storeError(error)
         }
-        if (result === undefined) return reply(`Ошибка: идея \`${args.id}\` не найдена`)
+        if (result === undefined) return reply(`Ошибка: идея \`${id}\` не найдена`)
 
         return reply(`Обновлено: \`${result.id}\` — ${result.text}`)
       },
@@ -169,15 +158,17 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         additionalProperties: false,
       },
       async execute(raw) {
-        const args = raw as StartInput
+        const parsed = parseArgs(raw, "idea_start", { required: ["id"] })
+        if (!parsed.ok) return reply(parsed.message)
+        const { id } = parsed.value
         let started: Outcome<string>
         try {
-          started = await start({ root, session: ctx.session, background }, args.id)
+          started = await start({ root, session: ctx.session, background }, id)
         } catch (error) {
           return storeError(error)
         }
         if (!started.ok) return reply(started.message)
-        return reply(`Запущено в фон: \`${args.id}\` ◐ in_progress, сессия \`${started.value}\`.`)
+        return reply(`Запущено в фон: \`${id}\` ◐ in_progress, сессия \`${started.value}\`.`)
       },
     },
   ]

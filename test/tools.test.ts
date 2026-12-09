@@ -349,3 +349,105 @@ describe("idea_start", () => {
     expect(store.find(worktree, idea.id)?.sessionID).toBeNull()
   })
 })
+
+describe("argument guard", () => {
+  const names = ["idea_add", "idea_list", "idea_update", "idea_start"] as const
+
+  /** Стор с одной идеей и счётчиком обращений к корню: отказ не должен дойти ни до стора, ни до сессии. */
+  async function rig() {
+    const worktree = await root()
+    const idea = store.add(worktree, "идея, которую отказ не тронет")
+    const spy = fakeSession("ses_bg_1")
+    const state = { rootCalls: 0 }
+    const tools = create(
+      () => {
+        state.rootCalls += 1
+        return worktree
+      },
+      spy.ctx,
+      spy.background,
+    )
+    const untouched = () => {
+      expect(state.rootCalls).toBe(0)
+      expect(store.active(worktree)).toEqual([idea])
+      expect(spy.created.value).toBeUndefined()
+    }
+    return { tools, untouched }
+  }
+
+  const refused = async (tools: Info[], name: string, raw: unknown): Promise<string> => {
+    const out = text(await tool(tools, name).execute(raw, toolCtx))
+    expect(out).toContain("Ошибка")
+    return out
+  }
+
+  for (const name of names) {
+    test(`${name}: null and non-object input is refused before the store`, async () => {
+      const { tools, untouched } = await rig()
+      const notObjects: [string, unknown][] = [
+        ["null", null],
+        ["undefined", undefined],
+        ["array", ["idea_x"]],
+        ["string", "idea_x"],
+        ["number", 7],
+      ]
+
+      for (const [kind, raw] of notObjects) {
+        // Отказ понятный: называет тип полученного значения
+        expect(await refused(tools, name, raw)).toContain(kind)
+      }
+
+      untouched()
+    })
+  }
+
+  test("extra keys are refused by name, the store stays untouched", async () => {
+    const { tools, untouched } = await rig()
+    const calls = [
+      { name: "idea_add", raw: { text: "идея", status: "done" }, extra: "status" },
+      { name: "idea_list", raw: { status: "done", id: "idea_x" }, extra: "id" },
+      { name: "idea_update", raw: { id: "idea_x", text: "новый текст", status: "done" }, extra: "status" },
+      { name: "idea_start", raw: { id: "idea_x", text: "лишний ключ" }, extra: "text" },
+    ]
+
+    for (const call of calls) {
+      // Act + Assert — хост не отверг unknown key: лишний ключ приходит в execute и называется по имени
+      const out = await refused(tools, call.name, call.raw)
+      expect(out).toContain(`лишние ключи: ${call.extra}`)
+    }
+
+    untouched()
+  })
+
+  test("missing required keys are refused by name, the store stays untouched", async () => {
+    const { tools, untouched } = await rig()
+    const calls = [
+      { name: "idea_add", raw: {}, missing: "text" },
+      { name: "idea_update", raw: { id: "idea_x" }, missing: "text" },
+      { name: "idea_start", raw: {}, missing: "id" },
+    ]
+
+    for (const call of calls) {
+      const out = await refused(tools, call.name, call.raw)
+      expect(out).toContain(`требует ключ ${call.missing}`)
+    }
+
+    untouched()
+  })
+
+  test("non-string values are refused instead of reaching the store", async () => {
+    const { tools, untouched } = await rig()
+    const calls: [string, unknown][] = [
+      ["idea_add", { text: 5 }],
+      ["idea_list", { status: 1 }],
+      ["idea_update", { id: "idea_x", text: ["массив"] }],
+      ["idea_start", { id: 7 }],
+    ]
+
+    for (const [name, raw] of calls) {
+      await refused(tools, name, raw)
+    }
+
+    untouched()
+  })
+})
