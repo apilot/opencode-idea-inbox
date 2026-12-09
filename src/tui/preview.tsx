@@ -8,8 +8,9 @@ import type { Idea } from "../types.js"
  * Превью идеи по Space в пикерах idea-inbox (commands.tsx).
  *
  * Логика — в чистых фабриках (header, viewportHeight, scrollCommands,
- * createLayer), компонент Preview тонкий. Диалог у хоста один на всё:
- * превью заменяет пикер, а по onClose пикер переоткрывает вызвавшая сторона.
+ * createLayer, backToPicker), компонент Preview тонкий. Диалог у хоста один
+ * на всё: превью заменяет пикер, а назад в пикер возвращает только
+ * собственное закрытие превью — space/esc.
  */
 
 /** Типы command/layer SDK наружу не экспортирует — выводим из ctx.keymap.layer. */
@@ -78,8 +79,8 @@ export const scrollCommands = (scroll: () => ScrollBoxRenderable | undefined): K
 
 /**
  * Слой превью — modal: без mode слой молчит в диалоге (режим диалога — modal).
- * escape и space закрывают через переданный close — это единственный путь
- * закрытия, остальные команды — скролл.
+ * escape и space — назад в пикер (через переданный close), остальные команды —
+ * скролл. Закрытие хостом (клик по фону, ctrl+c) идёт мимо слоя.
  */
 export const createLayer = (opts: {
   readonly scroll: () => ScrollBoxRenderable | undefined
@@ -97,10 +98,25 @@ export const createLayer = (opts: {
 }
 
 /**
+ * Назад в пикер: закрыть диалог сразу, а пикер переоткрыть микротаском —
+ * хост при clear ещё разбирает слот диалога, синхронный select он затирает.
+ */
+export const backToPicker =
+  (clear: () => void, reopen: () => void): (() => void) =>
+  () => {
+    clear()
+    queueMicrotask(reopen)
+  }
+
+/**
  * Окно превью: шапка, полный текст идеи в scrollbox (перенос по словам —
  * режим текста по умолчанию, колесо — нативно) и одна строка-подсказка.
  */
-export function Preview(props: { readonly ctx: Plugin.Context; readonly idea: Idea }): JSX.Element {
+export function Preview(props: {
+  readonly ctx: Plugin.Context
+  readonly idea: Idea
+  readonly reopen: () => void
+}): JSX.Element {
   // Scrollbox приходит в команды слоя лениво: ref заполняется при монтировании.
   let scroll: ScrollBoxRenderable | undefined
   const attach = (node: ScrollBoxRenderable): void => {
@@ -111,7 +127,7 @@ export function Preview(props: { readonly ctx: Plugin.Context; readonly idea: Id
   const layer = createLayer({
     scroll: () => scroll,
     // Обёртка вместо передачи метода: clear зовётся на объекте диалога.
-    close: () => props.ctx.ui.dialog.clear(),
+    close: backToPicker(() => props.ctx.ui.dialog.clear(), props.reopen),
   })
   props.ctx.keymap.layer(() => layer)
   // Высота — числом: превью короткоживущее, достаточно размера на момент открытия.

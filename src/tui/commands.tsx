@@ -50,6 +50,9 @@ export function register(
   let stamp: string | undefined
   // Счётчик живости тиков: раз в 30 пишем строку в diag.log.
   let ticks = 0
+  // Страж живости: cleanup гасит отложенный возврат из превью — поздний
+  // микротаск не должен трогать уже разобранный ctx.
+  let alive = true
 
   // Сигнатура НЕ зависит от статусов (см. шапку) — только id и текст.
   const signature = (list: Idea[]): string => list.map((idea) => `${idea.id}:${idea.text}`).join("|")
@@ -167,9 +170,10 @@ export function register(
    * Space-action пикеров: превью подсвеченной идеи в широком диалоге.
    * Служебные пункты (не id идеи) и идея, которой уже нет в сторе, ничего не
    * делают. У хоста один слот на диалог: show() заменяет пикер, и его промис
-   * резолвится undefined — это не отмена. Вернуться в пикер можно только по
-   * onClose превью, и не синхронно: хост зовёт onClose, пока элемент ещё в
-   * слоте, и синхронный select он затирает — переоткрытие уходит в микротаске.
+   * резолвится undefined — это не отмена. Назад в пикер возвращает только
+   * space/esc в превью (reopen — микротаском после clear). Закрытие хостом —
+   * клик по фону, ctrl+c, замена другим диалогом — просто закрывает, наш код
+   * оно не задевает: onClose в show не передаётся.
    */
   const previewAction = (worktree: string | undefined, reopen: (id: string) => void) => ({
     bind: "<space>",
@@ -180,7 +184,15 @@ export function register(
       if (worktree === undefined || worktree === "" || worktree === "/") return
       const idea = findIdea(worktree, value)
       if (idea === undefined) return
-      ctx.ui.dialog.show(() => <Preview ctx={ctx} idea={idea} />, () => queueMicrotask(() => reopen(idea.id)))
+      ctx.ui.dialog.show(() => (
+        <Preview
+          ctx={ctx}
+          idea={idea}
+          reopen={() => {
+            if (alive) reopen(idea.id)
+          }}
+        />
+      ))
       // Размер — сразу после show: каждый show/select сбрасывает его на medium.
       ctx.ui.dialog.set({ size: "xlarge", centered: true })
     },
@@ -470,6 +482,7 @@ export function register(
 
   return () => {
     diag.log("cmd.unregister", {})
+    alive = false
     offLayer()
     clearInterval(timer)
   }

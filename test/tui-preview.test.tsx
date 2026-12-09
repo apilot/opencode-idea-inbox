@@ -4,7 +4,7 @@ import type { TestRendererSetup } from "@opentui/core/testing"
 import type { Plugin } from "@opencode/plugin/tui"
 import { testRender } from "@opentui/solid"
 import type { Idea } from "../src/types.js"
-import { Preview, createLayer, header, scrollCommands, viewportHeight } from "../src/tui/preview.js"
+import { Preview, backToPicker, createLayer, header, scrollCommands, viewportHeight } from "../src/tui/preview.js"
 
 /**
  * Превью идеи по Space: чистые фабрики (заголовок, высота, команды скролла,
@@ -38,6 +38,7 @@ const idea: Idea = {
 function stubContext() {
   const factories: (() => LayerSnapshot)[] = []
   let closed = 0
+  let reopened = 0
   const ctx = {
     keymap: {
       layer: (factory: () => LayerSnapshot) => {
@@ -57,8 +58,14 @@ function stubContext() {
     if (found === undefined) throw new Error(`команда ${bind} не найдена в слое превью`)
     return found
   }
-  return { ctx, factories, command, closed: () => closed }
+  const reopen = (): void => {
+    reopened++
+  }
+  return { ctx, factories, command, closed: () => closed, reopen, reopened: () => reopened }
 }
+
+/** Макрозадача: все микротаски (отложенный reopen) уже выполнены. */
+const macrotask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 describe("превью идеи — чистые фабрики", () => {
   test("header: «<id> — статус»", () => {
@@ -126,6 +133,27 @@ describe("превью идеи — чистые фабрики", () => {
     ])
     expect(closed).toBe(2)
   })
+
+  test("backToPicker: clear сразу, reopen — микротаском и один раз", async () => {
+    // Arrange
+    const calls: string[] = []
+    const back = backToPicker(
+      () => {
+        calls.push("clear")
+      },
+      () => {
+        calls.push("reopen")
+      },
+    )
+
+    // Act
+    back()
+
+    // Assert — пока clear() хоста не завершился, пикер не переоткрывается
+    expect(calls).toEqual(["clear"])
+    await macrotask()
+    expect(calls).toEqual(["clear", "reopen"])
+  })
 })
 
 describe("превью идеи — рендер", () => {
@@ -136,10 +164,13 @@ describe("превью идеи — рендер", () => {
     setup = undefined
   })
 
-  test("слой modal создаётся в теле компонента; escape и <space> закрывают через ctx.ui.dialog.clear()", async () => {
+  test("слой modal создаётся в теле компонента; escape и <space>: clear сразу, reopen — микротаском", async () => {
     // Arrange
     const stub = stubContext()
-    setup = await testRender(() => <Preview ctx={stub.ctx} idea={idea} />, { width: 60, height: 14 })
+    setup = await testRender(() => <Preview ctx={stub.ctx} idea={idea} reopen={stub.reopen} />, {
+      width: 60,
+      height: 14,
+    })
     await setup.renderOnce()
 
     // Assert — слой без mode молчит в диалоге
@@ -150,6 +181,10 @@ describe("превью идеи — рендер", () => {
     stub.command("escape").run()
     stub.command("<space>").run()
     expect(stub.closed()).toBe(2)
+    // Возврат в пикер отложен: clear() хоста завершается раньше reopen
+    expect(stub.reopened()).toBe(0)
+    await macrotask()
+    expect(stub.reopened()).toBe(2)
   })
 
   test("полный текст многоэкранной идеи: end — до последней строки, home — наверх, колесо — нативно", async () => {
@@ -157,7 +192,10 @@ describe("превью идеи — рендер", () => {
     const stub = stubContext()
     const tokens = Array.from({ length: 120 }, (_, index) => `w${String(index + 1).padStart(3, "0")}`)
     const long = { ...idea, text: tokens.join(" ") }
-    setup = await testRender(() => <Preview ctx={stub.ctx} idea={long} />, { width: 60, height: 14 })
+    setup = await testRender(() => <Preview ctx={stub.ctx} idea={long} reopen={stub.reopen} />, {
+      width: 60,
+      height: 14,
+    })
     await setup.renderOnce()
 
     // Assert — открыт верх текста с заголовком и подсказкой
