@@ -5,7 +5,9 @@ import path from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import type { Info, Result, ToolContext } from "@opencode/plugin/promise/tool"
 import { create } from "../src/server/tools.js"
+import { mission } from "../src/server/mission.js"
 import * as store from "../src/store.js"
+import type { Idea } from "../src/types.js"
 
 /** V2 create() возвращает массив — доступ к тулу по имени. */
 const tool = (tools: Info[], name: string): Info => {
@@ -449,5 +451,60 @@ describe("argument guard", () => {
     }
 
     untouched()
+  })
+})
+
+describe("tool descriptions", () => {
+  // Описания уходляют в каждый запрос агента: держим их короткими (бюджет — в символах,
+  // прокси токенов), но с ключевыми инструкциями — когда применять, что не делать.
+  const budget = 450
+  const names = ["idea_add", "idea_list", "idea_start"] as const
+  const tools = build("/unused", fakeSession("ses_desc"))
+  const description = (name: string): string => tool(tools, name).description
+
+  test("idea_add, idea_list and idea_start together fit the per-request budget", () => {
+    const total = names.reduce((sum, name) => sum + description(name).length, 0)
+
+    expect(total).toBeLessThanOrEqual(budget)
+  })
+
+  test("each description says when to apply the tool", () => {
+    for (const name of names) {
+      expect(description(name)).toContain("когда")
+    }
+  })
+
+  test("idea_add keeps the trigger and the do-not-execute instruction", () => {
+    const text = description("idea_add").toLowerCase()
+
+    expect(text).toContain("хорошо бы ещё")
+    expect(text).toContain("не выполняй")
+  })
+
+  test("idea_start: statuses are set by the plugin, /ideas done is the user's command", () => {
+    const text = description("idea_start")
+
+    expect(text).toContain("Статусы ставит плагин, а не модель")
+    expect(text).toContain("`/ideas done` — команда пользователя")
+  })
+
+  test("no description repeats the mission prompt", () => {
+    const idea: Idea = {
+      id: "idea_x",
+      text: "уникальный текст фикстуры 9517",
+      status: "pending",
+      createdAt: "",
+      updatedAt: "",
+      originSessionID: null,
+      sessionID: null,
+    }
+    // Короткие строки миссии ( id, <<<, >>>, сам текст идеи) — не инструкции.
+    const lines = mission(idea).split("\n").filter((line) => line.trim().length >= 16)
+
+    for (const item of tools) {
+      for (const line of lines) {
+        expect(item.description).not.toContain(line)
+      }
+    }
   })
 })

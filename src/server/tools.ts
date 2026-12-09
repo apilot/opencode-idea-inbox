@@ -42,8 +42,10 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
   return [
     {
       name: "idea_add",
+      // Описания тулов уходляют в каждый запрос агента: коротко, только ключевые
+      // инструкции (когда применять, что не делать) — без текста миссии.
       description:
-        "Зафиксировать идею в бэклоге idea-inbox (сайдбар пользователя). Используй, когда пользователь озвучивает мысль вида «хорошо бы ещё…», которую надо не забыть, но не делать сейчас. Идея отложена: после сохранения НЕ выполняй её и НЕ меняй текущие планы — немедленно продолжи прерванную задачу с места остановки.",
+        "Сохранить идею в бэклог idea-inbox — когда пользователь озвучил мысль вида «хорошо бы ещё…»: не забыть, но не делать сейчас. Идею не выполняй: продолжи прерванную задачу.",
       input: {
         type: "object",
         properties: {
@@ -79,13 +81,13 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
     {
       name: "idea_list",
       description:
-        "Показать бэклог idea-inbox. По умолчанию — активные идеи (pending/in_progress/done); параметр status фильтрует по одному статусу (documented — архив/история).",
+        "Показать бэклог idea-inbox (по умолчанию активные идеи) — когда пользователь спрашивает об идеях.",
       input: {
         type: "object",
         properties: {
           status: {
             type: "string",
-            description: "Фильтр: pending | in_progress | done | documented. Опустить — все активные",
+            description: "Фильтр: pending | in_progress | done | documented (архив). Опустить — все активные",
           },
         },
         additionalProperties: false,
@@ -148,7 +150,7 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
     {
       name: "idea_start",
       description:
-        "Отправить идею из бэклога idea-inbox в работу: создаёт фоновую сессию, помечает идею in_progress. Статусы ставит плагин, а не модель: фоновая миссия закроется (done), когда её сессия успешно завершит работу.",
+        "Запустить идею бэклога idea-inbox в фоновой сессии — когда пользователь просит её начать. Статусы ставит плагин, а не модель: `/ideas done` — команда пользователя.",
       input: {
         type: "object",
         properties: {
