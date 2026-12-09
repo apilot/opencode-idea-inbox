@@ -15,6 +15,15 @@ function storeError(error: unknown): Result {
   return reply(`Ошибка хранилища idea-inbox: ${(error as Error).message}`)
 }
 
+/**
+ * Ошибка запуска миссии. Путь idea_start проходит и через стор, и через API
+ * хоста (session.create / session.prompt), поэтому заголовок нейтральный:
+ * вина на хранилище без проверки не накладывается.
+ */
+function startError(error: unknown): Result {
+  return reply(`Ошибка запуска idea-inbox: ${(error as Error).message}`)
+}
+
 /** Хвост отказа idea_update: стор не тронут, за статусом — к команде пользователя. */
 const UNTOUCHED = "Текст идеи не изменён. Статус меняет пользователь командой `/ideas done`."
 
@@ -173,7 +182,7 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         try {
           started = await start({ root, session: ctx.session, background }, id)
         } catch (error) {
-          return storeError(error)
+          return startError(error)
         }
         if (!started.ok) return reply(started.message)
         return reply(`Запущено в фон: \`${id}\` ◐ in_progress, сессия \`${started.value}\`.`)

@@ -361,6 +361,18 @@ describe("idea_start", () => {
     expect(store.find(worktree, idea.id)?.status).toBe("pending")
     expect(store.find(worktree, idea.id)?.sessionID).toBeNull()
   })
+
+  test("store failure is reported as a start failure, not blamed on the store", async () => {
+    // Arrange — стор недоступен, API сессий при этом ни при чём
+    const list = create(badRoot, fakeSession("ses_bg_1").ctx, new Set<string>())
+
+    // Act
+    const out = text(await tool(list, "idea_start").execute({ id: "idea_x" }, toolCtx))
+
+    // Assert — путь запуска покрывает и стор, и хост: заголовок нейтральный
+    expect(out).toContain("Ошибка запуска idea-inbox")
+    expect(out).not.toContain("Ошибка хранилища")
+  })
 })
 
 describe("argument guard", () => {
