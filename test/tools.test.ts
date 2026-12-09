@@ -190,6 +190,17 @@ describe("idea_list", () => {
     expect(out).toContain("выполнено")
     expect(out).not.toContain("ждёт")
   })
+
+  test("status schema declares the allowed values for the model (enum)", () => {
+    const tools = build("/unused", fakeSession("ses_x"))
+    const schema = tool(tools, "idea_list").input as { properties: Record<string, unknown> }
+
+    // Тот же список, что проверяет guard: модель видит допустимые значения до вызова
+    expect(schema.properties.status).toMatchObject({
+      type: "string",
+      enum: ["pending", "in_progress", "done", "documented"],
+    })
+  })
 })
 
 describe("idea_update", () => {
@@ -450,6 +461,18 @@ describe("argument guard", () => {
       await refused(tools, name, raw)
     }
 
+    untouched()
+  })
+
+  test("a value outside the key's allowed list is refused by name, the store stays untouched", async () => {
+    const { tools, untouched } = await rig()
+
+    // Хост не отвергает значение вне enum: «foo» доходит до execute и молча давал активный список
+    const out = await refused(tools, "idea_list", { status: "foo" })
+
+    expect(out).toContain(
+      "idea_list требует в ключе status одно из значений: pending, in_progress, done, documented, получено «foo»",
+    )
     untouched()
   })
 })

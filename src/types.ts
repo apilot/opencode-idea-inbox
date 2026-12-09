@@ -12,7 +12,8 @@ export interface Idea {
   sessionID: string | null
 }
 
-const STATUSES: readonly IdeaStatus[] = ["pending", "in_progress", "done", "documented"]
+/** Все статусы конвейера — в порядке следования; enum аргумента status у idea_list. */
+export const STATUSES: readonly IdeaStatus[] = ["pending", "in_progress", "done", "documented"]
 
 export function isStatus(value: unknown): value is IdeaStatus {
   return typeof value === "string" && STATUSES.includes(value as IdeaStatus)

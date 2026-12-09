@@ -11,16 +11,25 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const kindOf = (value: unknown): string => (Array.isArray(value) ? "array" : value === null ? "null" : typeof value)
 
 /**
+ * Допустимые значения ключа (enum схемы аргумента). Тип разрешает только ключи самого
+ * тула: опечатка в имени ключа — ошибка компиляции, а не молчаливо выключенная проверка.
+ */
+type Enums<R extends readonly string[], O extends readonly string[]> = Partial<
+  Record<R[number] | O[number], readonly string[]>
+>
+
+/**
  * Строгий guard входа тула на границе (validate at boundaries) — один на все тулы.
  * Хост не всегда отвергает чужие ключи (additionalProperties: false) и не
  * гарантирует объект: cast `raw as …` без проверки молча терял лишние ключи или
- * бросал TypeError. Пропускает только объект с разрешёнными строковыми ключами;
- * отказ — готовый текст ошибки, до стора такой вызов не доходит.
+ * бросал TypeError. Пропускает только объект с разрешёнными строковыми ключами,
+ * для ключей с enum — со значением из списка; отказ — готовый текст ошибки, до
+ * стора такой вызов не доходит.
  */
 export function parseArgs<const R extends readonly string[], const O extends readonly string[] = []>(
   raw: unknown,
   tool: string,
-  fields: { required: R; optional?: O },
+  fields: { required: R; optional?: O; enums?: Enums<R, O> },
 ): Outcome<Shape<R, O>> {
   const fail = (problem: string): Outcome<Shape<R, O>> => ({ ok: false, message: `Ошибка: ${problem}` })
   if (!isRecord(raw)) {
@@ -35,9 +44,17 @@ export function parseArgs<const R extends readonly string[], const O extends rea
   if (missing.length > 0) {
     return fail(`${tool} требует ${missing.length === 1 ? "ключ" : "ключи"} ${missing.join(", ")}.`)
   }
-  const bad = Object.entries(raw).find(([, value]) => typeof value !== "string")
-  if (bad !== undefined) {
-    return fail(`${tool} требует строку в ключе ${bad[0]}, получено значение типа ${kindOf(bad[1])}.`)
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== "string") {
+      return fail(`${tool} требует строку в ключе ${key}, получено значение типа ${kindOf(value)}.`)
+    }
+    // enum модель видит в схеме, но хост не гарантирует его проверку: значение вне списка
+    // раньше молча читалось как «фильтра нет» (idea_list с status: "foo" отдавал активные).
+    // Лишние ключи уже отвергнуты выше, поэтому сужение до keyof Enums корректно.
+    const oneOf = fields.enums?.[key as keyof Enums<R, O>]
+    if (oneOf !== undefined && !oneOf.includes(value)) {
+      return fail(`${tool} требует в ключе ${key} одно из значений: ${oneOf.join(", ")}, получено «${value}».`)
+    }
   }
   return { ok: true, value: raw as Shape<R, O> }
 }

@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { Info, Result } from "@opencode/plugin/promise/tool"
 import * as store from "../store.js"
-import { glyph, isStatus, type Idea } from "../types.js"
+import { glyph, isStatus, STATUSES, type Idea } from "../types.js"
 import { parseArgs } from "./args.js"
 import { start, type Background, type Outcome } from "./mission.js"
 
@@ -87,13 +87,19 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         properties: {
           status: {
             type: "string",
-            description: "Фильтр: pending | in_progress | done | documented (архив). Опустить — все активные",
+            // Допустимые значения модель видит в enum, guard проверяет их тем же списком
+            enum: [...STATUSES],
+            description: "Фильтр по статусу (documented — архив). Опустить — все активные",
           },
         },
         additionalProperties: false,
       },
       async execute(raw) {
-        const parsed = parseArgs(raw, "idea_list", { required: [], optional: ["status"] })
+        const parsed = parseArgs(raw, "idea_list", {
+          required: [],
+          optional: ["status"],
+          enums: { status: STATUSES },
+        })
         if (!parsed.ok) return reply(parsed.message)
         const { status } = parsed.value
         const worktree = root()
