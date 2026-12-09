@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { createRoot } from "../root.js"
 import * as store from "../store.js"
+import { create as createDiag } from "../tui/diag.js"
 import { create as createCommands } from "./commands.js"
 import { create as createTools } from "./tools.js"
 
@@ -143,6 +144,7 @@ export default Plugin.define({
     // worktree, hg-репозиторий, realpath): git не зовём. Хосту без поля —
     // общий с TUI резолвер по директории.
     const root = createRoot(() => ctx.location.directory, () => ctx.location.project?.directory ?? null)
+    const diag = createDiag(root)
     const background = new Set<string>()
 
     const tools = await ctx.tool.transform((editor) => {
@@ -173,8 +175,13 @@ export default Plugin.define({
         }
       }
     })()
-    // Обрыв шины не должен ронять хост; причина видна в логах сервера.
-    void loop.catch(() => {})
+    // Обрыв шины не должен ронять хост, но и не проходит бесследно: без
+    // записи цикл умирал молча, а идеи зависали in_progress до перезагрузки
+    // плагина. След причины — в diag.log рядом со стором (тот же файл, что
+    // ведёт TUI-часть); своих «логов сервера» у плагина нет.
+    void loop.catch((error: unknown) => {
+      diag.log("srv.error", { message: String(error) })
+    })
 
     return () => {
       controller.abort()

@@ -31,25 +31,32 @@ interface SubscribeOptions {
 }
 
 /**
- * Управляемая шина: push кормит итератор subscribe, close завершает цикл.
+ * Управляемая шина: push кормит итератор subscribe, close завершает цикл,
+ * fail — отказ итератора (обрыв шины).
  * Как настоящий EventDomain: после subscribe с types доставляет только их —
  * событие не из фильтра до цикла плагина не доходит.
  */
 function eventBus() {
   const queue: BusEvent[] = []
-  const waiters: ((result: IteratorResult<BusEvent>) => void)[] = []
+  const waiters: {
+    resolve: (result: IteratorResult<BusEvent>) => void
+    reject: (error: unknown) => void
+  }[] = []
   const subscriptions: SubscribeOptions[] = []
   let types: readonly string[] | undefined
   return {
     subscriptions,
     push(event: BusEvent): void {
       if (types !== undefined && !types.includes(event.type)) return
-      const resolve = waiters.shift()
+      const resolve = waiters.shift()?.resolve
       if (resolve !== undefined) resolve({ value: event, done: false })
       else queue.push(event)
     },
     close(): void {
-      while (waiters.length > 0) waiters.shift()!({ value: undefined, done: true })
+      while (waiters.length > 0) waiters.shift()!.resolve({ value: undefined, done: true })
+    },
+    fail(error: unknown): void {
+      while (waiters.length > 0) waiters.shift()!.reject(error)
     },
     subscribe(options: SubscribeOptions = {}) {
       subscriptions.push(options)
@@ -62,7 +69,7 @@ function eventBus() {
           next: (): Promise<IteratorResult<BusEvent>> =>
             queue.length > 0
               ? Promise.resolve({ value: queue.shift()!, done: false })
-              : new Promise((resolve) => waiters.push(resolve)),
+              : new Promise<IteratorResult<BusEvent>>((resolve, reject) => waiters.push({ resolve, reject })),
         }),
       }
     },
@@ -224,6 +231,40 @@ describe("подписка на шину", () => {
     const types = h.bus.subscriptions[0]?.types
     expect(types).toBeDefined()
     expect([...types!].sort()).toEqual([...new Set(handled)].sort())
+  })
+})
+
+/** diag.log плагина — единственный лог плагина: <worktree>/.opencode/idea-inbox/diag.log. */
+const diagLog = async (worktree: string): Promise<string> =>
+  fs.readFile(path.join(worktree, ".opencode", "idea-inbox", "diag.log"), "utf8")
+
+describe("обрыв цикла событий", () => {
+  test("отказ шины оставляет след в diag.log плагина", async () => {
+    // Arrange
+    const worktree = await root()
+    const h = await harness(worktree)
+
+    // Act — итератор подписки отказал: автомат закрытия миссий мёртв
+    h.bus.fail(new Error("шина событий отказала"))
+    await flush()
+
+    // Assert — причина доступна в логе плагина, а не пропадает
+    const diag = await diagLog(worktree)
+    expect(diag).toContain("srv.error")
+    expect(diag).toContain("шина событий отказала")
+  })
+
+  test("выгрузка плагина — штатная остановка, без записи об обрыве", async () => {
+    // Arrange
+    const worktree = await root()
+    const h = await harness(worktree)
+
+    // Act
+    h.cleanup()
+    await flush()
+
+    // Assert
+    expect(await diagLog(worktree).catch(() => "")).not.toContain("srv.error")
   })
 })
 
