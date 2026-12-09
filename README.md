@@ -163,7 +163,7 @@ one.
 | `/idea <text>` | Park an idea (direct write, no model round-trip; with no text, the agent asks you what to write down) |
 | `/ideas` | Show the active backlog table — this form goes through the model, which calls `idea_list` |
 | `/ideas run <id>` | Take a `pending` idea into the current session: the plugin sets `◐` and sends the mission. Accept the work later with `/ideas done` |
-| `/ideas start <id>` | Same as the `idea_start` tool: a background session (agent `build`) runs the idea. `◐` is set at once, `●` comes when that session finishes its turn |
+| `/ideas start <id>` | Same as the `idea_start` tool: a background session (agent `build`) runs the idea. `◐` is set at once, `●` comes when that session finishes its turn and its subagents are done |
 | `/ideas done [id]` | Accept the work — sets `●` directly. Without `<id>`: the only `◐` idea of the current session; if there is none or several, the command refuses and asks for an id — it never guesses |
 | `/ideas documented <id>` | Archive — sets `✓` directly; the row leaves the panel |
 
@@ -194,22 +194,25 @@ Statuses are set by the plugin — its commands, pickers and session events — 
 
 | Status | Glyph | Meaning | Who sets it |
 | ------ | ----- | ------- | ----------- |
-| `pending` | `○` | Parked, waiting for dispatch | You — capture (`/idea <text>`, `<leader>z`, `idea_add`). The plugin — on a rollback: the mission could not be sent, or the session running the idea was deleted. Only `in_progress` ideas go back this way — `done` and `documented` are left as they are |
+| `pending` | `○` | Parked, waiting for dispatch | You — capture (`/idea <text>`, `<leader>z`, `idea_add`). The plugin — on a rollback: the mission could not be sent, the session running the idea was deleted, or the turn of a background mission failed or was interrupted. Only `in_progress` ideas go back this way — `done` and `documented` are left as they are |
 | `in_progress` | `◐` | Taken to work: running in the current or a background session | The plugin, the moment an idea is taken — the `<leader>i` picker, palette entry `idea-inbox.take.<id>`, `/ideas run <id>`, `/ideas start <id>`, tool `idea_start` |
-| `done` | `●` | Work accepted as complete | You — `/ideas done`. Or automatically, for background missions only (`/ideas start`, `idea_start`): when their session finishes a turn |
+| `done` | `●` | Work accepted as complete | You — `/ideas done`. Or automatically, for background missions only (`/ideas start`, `idea_start`): when their session finishes a turn and none of its subagents are still running |
 | `documented` | `✓` | Results written down → hidden from the panel, kept in the DB | You — `/ideas documented <id>` |
 
-- Interactive sessions (the `<leader>i` picker, `/ideas run`) are **not** closed automatically — accept them with an explicit `/ideas done`.
-- A background mission closes on a successful turn only: a failed or interrupted turn leaves the idea `◐` until a later turn succeeds or you run `/ideas done <id>`.
+- Interactive sessions (the `<leader>i` picker, `/ideas run`) are **not** closed automatically — accept them with an explicit `/ideas done`. A failed or interrupted turn changes nothing there either.
+- A background mission closes when its session finishes a turn and none of its subagents are still running: the turn's success is reported while they work, so the idea stays `◐` until the final turn.
+- A failed or interrupted turn of a background mission returns the idea to `○` — it is back in the queue. An interruption with the reason `superseded` (the turn was replaced by a new one in the same session) is not an outcome: the idea stays `◐`.
 - Background missions are tracked in memory: after an opencode restart, a still-running idea is closed with `/ideas done <id>` — its session is not the one you are in, so `/ideas done` without an id won't find it.
 
 ## FAQ
 
 **Where is my data stored?**
 In `<worktree>/.opencode/idea-inbox/` — a plain SQLite database `ideas.db`
-(WAL mode) plus `diag.log`, the plugin's diagnostic log. Both live one per
-git worktree and survive restarts. Add `.opencode/idea-inbox/` to your
-project's `.gitignore`.
+(WAL mode) plus `diag.log`, the plugin's diagnostic log. `<worktree>` is the
+project root as opencode resolves it (a git worktree, an hg repository, or the
+directory itself outside a repository), so an agent working in a subdirectory
+writes to the same store. Both files live one per project and survive
+restarts. Add `.opencode/idea-inbox/` to your project's `.gitignore`.
 
 **I ran `/idea <text>` or `/ideas done <id>` and the chat stayed silent. Did it work?**
 Yes — the direct forms (`/idea <text>`, `/ideas start <id>`, `/ideas done`,
@@ -252,16 +255,18 @@ flowchart LR
     AG -- "idea_add · idea_update (text only)" --> DB
     U -- "/ideas done · /ideas documented" --> CMD
     CMD -- "sets done · documented" --> DB
-    EV[Session events] -- "background mission finished → done · session deleted → its in_progress ideas to pending" --> DB
+    EV[Session events] -- "background mission finished → done · session deleted, mission turn failed or interrupted → its in_progress ideas to pending" --> DB
     DB --> SB[Sidebar Idea Inbox]
 ```
 
 The server half (`Plugin.define({ id: "idea-inbox" })`, exported from the
 package root) registers the tools and the `/idea` + `/ideas` commands, and
 listens to session events: `session.execution.succeeded` closes the ideas of
-background missions, `session.deleted` returns the `in_progress` ideas of the
-deleted session to `pending` (`done` and `documented` rows are left untouched).
-The TUI half (exported at `./tui`) renders the sidebar
+background missions (unless their subagents are still running),
+`session.deleted` returns the `in_progress` ideas of the deleted session to
+`pending`, and `session.execution.interrupted` / `session.execution.failed`
+return the ideas of background missions to `pending` (`done` and `documented`
+rows are left untouched). The TUI half (exported at `./tui`) renders the sidebar
 slot and the reactive palette layer; both state stores come from the
 host-owned solid runtime, so the panel updates live.
 
