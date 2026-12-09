@@ -92,9 +92,7 @@ export function register(
       idea.text,
       `>>>`,
       ``,
-      `First call the idea_update tool with id=${idea.id} and status=in_progress to mark the idea as in progress in the backlog.`,
-      "Then delegate the work to a suitable subagent (task tool), using any skills you need. If it is simpler to do directly — do it yourself.",
-      `When finished, call the idea_update tool with id=${idea.id} and status=done to mark the idea completed.`,
+      "Delegate the work to a suitable subagent (task tool), using any skills you need. If it is simpler to do directly — do it yourself.",
     ].join("\n")
 
   const toast = (message: string, variant: "info" | "error"): void => {
@@ -112,7 +110,7 @@ export function register(
         return
       }
     } catch {
-      // стор недоступен — не блокируем: миссия сама несёт idea_update-протокол
+      // стор недоступен — не блокируем отправку: статус попробует поставить обработчик ниже
     }
     const route = ctx.ui.router.current()
     const sessionID = route.type === "session" ? route.sessionID : undefined
@@ -124,13 +122,13 @@ export function register(
       .prompt({ sessionID, text: mission(idea) })
       .then(() => {
         // Статус не полагаемся на агента: dispatch = работа начата.
-        // idle-сеттл перенесёт in_progress → done без участия модели.
+        // Приёмка явная — /ideas done: интерактивную сессию насос не закрывает.
         try {
           if (worktree !== undefined) {
             store.update(worktree, idea.id, { status: "in_progress", sessionID })
           }
         } catch {
-          // стор недоступен — миссия сама несёт idea_update-протокол
+          // стор недоступен — идея останется ○ до /ideas done <id>
         }
         diag.log("cmd.take", { id: idea.id })
         toast(`▶ ${idea.id} — dispatched to the main window`, "info")

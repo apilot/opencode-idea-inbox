@@ -3,6 +3,8 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import type { CommandDefinition, CommandInvocation } from "@opencode/plugin/promise/command"
+import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
 import plugin from "../src/server/index.js"
 import * as store from "../src/store.js"
 
@@ -61,13 +63,28 @@ const flush = async (ticks = 4): Promise<void> => {
   for (let i = 0; i < ticks; i++) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+/** Фоновая сессия, которую отвечает домен session харнесса. */
+const SESSION = "ses_bg"
+
+/** Тулы игнорируют большую часть контекста, но контракт требует его presence (как в tools.test.ts). */
+const toolCtx = {
+  sessionID: "ses_test" as ToolContext["sessionID"],
+  agent: "build" as ToolContext["agent"],
+  messageID: "msg_test" as ToolContext["messageID"],
+  id: "call_test" as ToolContext["id"],
+  signal: new AbortController().signal,
+  progress: async () => {},
+  tool: { call: () => { throw new Error("tool.call не используется в тестах") } } as unknown as ToolContext["tool"],
+} satisfies ToolContext
+
 /**
  * Минимальный V2-Context: transform-моки собирают регистрации, event-шина
- * управляется вручную. Возвращает cleanup и спи-стейт для проверок.
+ * управляется вручную. Домен session отвечает одной фоновой сессией —
+ * реестр фоновых заполняется только через зарегистрированный тул idea_start.
  */
 async function harness(directory: string) {
-  const tools: { name: string }[] = []
-  const commands: { name: string }[] = []
+  const tools: Info[] = []
+  const commands: CommandDefinition[] = []
   const registrations: RegistrationSpy[] = []
   const bus = eventBus()
 
@@ -84,21 +101,50 @@ async function harness(directory: string) {
     location: { directory },
     tool: {
       transform: async (callback: (editor: unknown) => void) => {
-        callback({ add: (definition: { name: string }) => tools.push(definition) })
+        callback({ add: (definition: Info) => tools.push(definition) })
         return registration()
       },
     },
     command: {
       transform: async (callback: (editor: unknown) => void) => {
-        callback({ add: (definition: { name: string }) => commands.push(definition) })
+        callback({ add: (definition: CommandDefinition) => commands.push(definition) })
         return registration()
       },
     },
     event: { subscribe: (options: { signal?: AbortSignal }) => bus.subscribe(options) },
+    session: {
+      create: async () => ({ id: SESSION }),
+      prompt: async () => ({}),
+    },
   } as unknown as Plugin.Context
 
   const cleanup = await plugin.setup(ctx)
   return { tools, commands, registrations, bus, cleanup: cleanup ?? (() => {}) }
+}
+
+type Harness = Awaited<ReturnType<typeof harness>>
+
+const tool = (h: Harness, name: string): Info => {
+  const found = h.tools.find((candidate) => candidate.name === name)
+  if (found === undefined) throw new Error(`тул ${name} не зарегистрирован`)
+  return found
+}
+
+/** Прямая форма /ideas из сессии sessionID (по умолчанию — интерактивная ses_main). */
+const ideas = (h: Harness, args: string, sessionID = "ses_main"): Promise<void> => {
+  const found = h.commands.find((candidate) => candidate.name === "ideas")
+  if (found === undefined) throw new Error("команда ideas не зарегистрирована")
+  return found.execute({
+    sessionID: sessionID as CommandInvocation["sessionID"],
+    prompt: { text: args },
+    delivery: "steer",
+  })
+}
+
+/** Терминальное событие хода сессии (v2.5.0: session.idle не публикуется). */
+const succeeded = async (h: Harness, sessionID = SESSION): Promise<void> => {
+  h.bus.push({ type: "session.execution.succeeded", data: { sessionID } })
+  await flush()
 }
 
 describe("setup", () => {
@@ -119,56 +165,136 @@ describe("setup", () => {
   })
 
   test("after cleanup events no longer settle statuses", async () => {
-    // Arrange
+    // Arrange — фоновая миссия запущена, плагин выгружен до её завершения
     const worktree = await root()
     const h = await harness(worktree)
     const idea = store.add(worktree, "опоздала на автобус")
-    store.update(worktree, idea.id, { status: "in_progress", sessionID: "ses_late" })
+    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
     h.cleanup()
     await flush()
 
     // Act — событие пришло после выгрузки плагина
-    h.bus.push({ type: "session.idle", data: { sessionID: "ses_late" } })
-    await flush()
+    await succeeded(h)
 
     // Assert — цикл событий мёртв, статус не тронут
     expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
   })
 })
 
-describe("session.idle", () => {
-  test("marks in_progress ideas of the session done", async () => {
+describe("session.execution.succeeded", () => {
+  test("закрывает in_progress идеи фоновой миссии (idea_start)", async () => {
     // Arrange
     const worktree = await root()
     const h = await harness(worktree)
     const idea = store.add(worktree, "фоновая задача")
-    store.update(worktree, idea.id, { status: "in_progress", sessionID: "ses_bg" })
+    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
 
-    // Act — V2-форма события: {type, data:{sessionID}}
-    h.bus.push({ type: "session.idle", data: { sessionID: "ses_bg" } })
-    await flush()
+    // Act
+    await succeeded(h)
 
     // Assert
     expect(store.find(worktree, idea.id)?.status).toBe("done")
-    expect(store.find(worktree, idea.id)?.sessionID).toBe("ses_bg")
+    expect(store.find(worktree, idea.id)?.sessionID).toBe(SESSION)
   })
 
-  test("ignores ideas of other sessions and non-running statuses", async () => {
+  test("/ideas start — та же фоновая миссия: закрывается", async () => {
     // Arrange
     const worktree = await root()
     const h = await harness(worktree)
+    const idea = store.add(worktree, "фоновая задача из команды")
+    await ideas(h, `start ${idea.id}`, SESSION)
+
+    // Act
+    await succeeded(h)
+
+    // Assert
+    expect(store.find(worktree, idea.id)?.status).toBe("done")
+  })
+
+  test("интерактивную сессию пикера не закрывает — приёмка явная (/ideas done)", async () => {
+    // Arrange — пикер ставит in_progress и привязывает сессию напрямую в стор
+    const worktree = await root()
+    const h = await harness(worktree)
+    const idea = store.add(worktree, "задача из пикера")
+    store.update(worktree, idea.id, { status: "in_progress", sessionID: "ses_main" })
+
+    // Act — ход модели в интерактивной сессии завершён
+    await succeeded(h, "ses_main")
+
+    // Assert — остаётся ◐ до явного /ideas done <id>
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+  })
+
+  test("/ideas run не регистрирует текущую сессию как фоновую", async () => {
+    // Arrange
+    const worktree = await root()
+    const h = await harness(worktree)
+    const idea = store.add(worktree, "задача в текущем окне")
+    await ideas(h, `run ${idea.id}`)
+
+    // Act
+    await succeeded(h, "ses_main")
+
+    // Assert
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+  })
+
+  test("ignores ideas of other sessions and non-running statuses", async () => {
+    // Arrange — реестровая сессия ses_bg; чужая сессия и pending-идея закрываться не должны
+    const worktree = await root()
+    const h = await harness(worktree)
+    const idea = store.add(worktree, "миссия реестровой сессии")
+    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
     const foreign = store.add(worktree, "чужая сессия")
     store.update(worktree, foreign.id, { status: "in_progress", sessionID: "ses_other" })
     const pending = store.add(worktree, "ещё не запущена")
-    store.update(worktree, pending.id, { status: "pending", sessionID: "ses_bg" })
+    store.update(worktree, pending.id, { status: "pending", sessionID: SESSION })
 
     // Act
-    h.bus.push({ type: "session.idle", data: { sessionID: "ses_bg" } })
-    await flush()
+    await succeeded(h)
 
     // Assert
+    expect(store.find(worktree, idea.id)?.status).toBe("done")
     expect(store.find(worktree, foreign.id)?.status).toBe("in_progress")
     expect(store.find(worktree, pending.id)?.status).toBe("pending")
+  })
+
+  test("failed и interrupted оставляют идею in_progress, поздний succeeded закрывает", async () => {
+    // Arrange
+    const worktree = await root()
+    const h = await harness(worktree)
+    const idea = store.add(worktree, "миссия со сбоем")
+    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+
+    // Act — сбой и прерывание хода: реестр не потрачен, идея остаётся ◐
+    h.bus.push({ type: "session.execution.failed", data: { sessionID: SESSION, error: "boom" } })
+    await flush()
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    h.bus.push({ type: "session.execution.interrupted", data: { sessionID: SESSION, reason: "user" } })
+    await flush()
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+
+    // Повторный ход доехал до конца
+    await succeeded(h)
+    expect(store.find(worktree, idea.id)?.status).toBe("done")
+  })
+
+  test("закрыв сессию, насос забывает её: повторный succeeded ничего не закрывает", async () => {
+    // Arrange — миссия закрыта, а в ту же сессию позже взяли идею уже интерактивно
+    const worktree = await root()
+    const h = await harness(worktree)
+    const mission = store.add(worktree, "первая миссия")
+    await tool(h, "idea_start").execute({ id: mission.id }, toolCtx)
+    await succeeded(h)
+    expect(store.find(worktree, mission.id)?.status).toBe("done")
+    const later = store.add(worktree, "взята в той же сессии вручную")
+    store.update(worktree, later.id, { status: "in_progress", sessionID: SESSION })
+
+    // Act
+    await succeeded(h)
+
+    // Assert — сессия больше не фоновая миссия
+    expect(store.find(worktree, later.id)?.status).toBe("in_progress")
   })
 })
 
@@ -217,24 +343,40 @@ describe("session.deleted", () => {
     expect(store.find(worktree, idea.id)?.status).toBe("pending")
   })
 
+  test("удаляет фоновую сессию из реестра: поздний succeeded не закрывает возвращённую идею", async () => {
+    // Arrange — фоновую сессию удалили, идея вернулась в pending
+    const worktree = await root()
+    const h = await harness(worktree)
+    const idea = store.add(worktree, "сессию миссии удалили")
+    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+    h.bus.push({ type: "session.deleted", data: { sessionID: SESSION } })
+    await flush()
+    expect(store.find(worktree, idea.id)?.status).toBe("pending")
+
+    // Act
+    await succeeded(h)
+
+    // Assert — сессии больше нет в реестре, идеи она не закрывает
+    expect(store.find(worktree, idea.id)?.status).toBe("pending")
+  })
+
   test("malformed event without sessionID does not kill the pump (H3)", async () => {
     // Arrange
     const worktree = await root()
     const h = await harness(worktree)
     const idea = store.add(worktree, "целость")
+    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
 
     // Act — data без sessionID и info не должен ронять цикл
     h.bus.push({ type: "session.deleted", data: {} })
     await flush()
-    h.bus.push({ type: "session.idle", data: {} })
+    h.bus.push({ type: "session.execution.succeeded", data: {} })
     await flush()
     h.bus.push({ type: "session.deleted", data: undefined })
     await flush()
 
     // Assert — pump жив: следующее валидное событие отрабатывает
-    store.update(worktree, idea.id, { status: "in_progress", sessionID: "ses_ok" })
-    h.bus.push({ type: "session.idle", data: { sessionID: "ses_ok" } })
-    await flush()
+    await succeeded(h)
     expect(store.find(worktree, idea.id)?.status).toBe("done")
   })
 
@@ -243,7 +385,7 @@ describe("session.deleted", () => {
     const h = await harness("/proc/idea-inbox-cannot-exist")
 
     // Act — оба события проглатываются, цикл не падает
-    h.bus.push({ type: "session.idle", data: { sessionID: "ses_any" } })
+    h.bus.push({ type: "session.execution.succeeded", data: { sessionID: "ses_any" } })
     await flush()
     h.bus.push({ type: "session.deleted", data: { sessionID: "ses_any" } })
     await flush()

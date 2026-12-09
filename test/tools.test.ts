@@ -48,6 +48,8 @@ interface SessionSpy {
   ctx: ServerContext
   created: { value: unknown }
   prompted: { value: unknown }
+  /** Реестр фоновых сессий: idea_start регистрирует в нём созданную сессию. */
+  background: Set<string>
 }
 
 /** Plugin.Context с записью вызовов: idea_start создаёт сессию и шлёт промт. */
@@ -55,6 +57,7 @@ function fakeSession(sessionID: string): SessionSpy {
   const spy: SessionSpy = {
     created: { value: undefined },
     prompted: { value: undefined },
+    background: new Set<string>(),
     ctx: undefined as unknown as ServerContext,
   }
   spy.ctx = {
@@ -72,6 +75,9 @@ function fakeSession(sessionID: string): SessionSpy {
   } as unknown as ServerContext
   return spy
 }
+
+/** Тулы плагина над стором worktree: стор + шпион сессий с его реестром. */
+const build = (worktree: string, spy: SessionSpy): Info[] => create(() => worktree, spy.ctx, spy.background)
 
 /** Контекст, у которого API лежит: session.create бросает. */
 function failingSession(): ServerContext {
@@ -94,7 +100,7 @@ describe("idea_add", () => {
   test("saves pending idea and answers with id and resume directive", async () => {
     // Arrange
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
 
     // Act
     const out = text(await tool(tools, "idea_add").execute({ text: "добавить поиск" }, toolCtx))
@@ -111,7 +117,7 @@ describe("idea_add", () => {
 
   test("empty text is rejected without touching the store", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
 
     const out = text(await tool(tools, "idea_add").execute({ text: "   " }, toolCtx))
 
@@ -121,7 +127,7 @@ describe("idea_add", () => {
 
   test("multiline text is sanitized to one line", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
 
     await tool(tools, "idea_add").execute({ text: "строка один\nстрока два" }, toolCtx)
 
@@ -130,7 +136,7 @@ describe("idea_add", () => {
 
   test("saves origin session id from tool context", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
 
     await tool(tools, "idea_add").execute({ text: "идея из сессии" }, toolCtx)
 
@@ -138,7 +144,7 @@ describe("idea_add", () => {
   })
 
   test("store failure returns error string instead of throwing", async () => {
-    const tools = create(badRoot, fakeSession("ses_x").ctx)
+    const tools = create(badRoot, fakeSession("ses_x").ctx, new Set<string>())
 
     const out = text(await tool(tools, "idea_add").execute({ text: "обречена" }, toolCtx))
 
@@ -149,7 +155,7 @@ describe("idea_add", () => {
 describe("idea_list", () => {
   test("empty backlog reports emptiness", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
 
     expect(text(await tool(tools, "idea_list").execute({}, toolCtx))).toContain("Бэклог пуст")
   })
@@ -162,7 +168,7 @@ describe("idea_list", () => {
     store.update(worktree, first.id, { status: "documented" })
 
     // Act
-    const out = text(await tool(create(() => worktree, fakeSession("ses_x").ctx), "idea_list").execute({}, toolCtx))
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({}, toolCtx))
 
     // Assert — documented скрыт, активная в таблице со своим id
     expect(out.startsWith("| id | статус | идея |")).toBeTrue()
@@ -172,7 +178,7 @@ describe("idea_list", () => {
 
   test("status filter returns exactly that status", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
     const done = store.add(worktree, "выполнено")
     store.add(worktree, "ждёт")
     store.update(worktree, done.id, { status: "done" })
@@ -185,40 +191,30 @@ describe("idea_list", () => {
 })
 
 describe("idea_update", () => {
-  test("unknown status is rejected with the allowed list", async () => {
+  test("status is gone from the schema: the tool edits text only (breaking)", async () => {
+    // Arrange
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
-    const idea = store.add(worktree, "текст")
+    const update = tool(build(worktree, fakeSession("ses_x")), "idea_update")
+    const schema = update.input as { properties: Record<string, unknown>; required?: string[] }
 
-    const out = text(await tool(tools, "idea_update").execute({ id: idea.id, status: "archived" }, toolCtx))
-
-    expect(out).toContain("неизвестный статус")
-    expect(out).toContain("pending | in_progress | done | documented")
-    expect(store.find(worktree, idea.id)?.status).toBe("pending") // без изменений
+    // Assert — только id и text, оба обязательные; статус меняет код, не модель
+    expect(Object.keys(schema.properties).sort()).toEqual(["id", "text"])
+    expect(schema.required).toEqual(["id", "text"])
+    expect(update.description).not.toContain("статус")
   })
 
   test("unknown id reports not found", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
 
-    expect(text(await tool(tools, "idea_update").execute({ id: "idea_missing", status: "done" }, toolCtx))).toContain("не найдена")
-  })
+    const out = text(await tool(tools, "idea_update").execute({ id: "idea_missing", text: "новый текст" }, toolCtx))
 
-  test("documented status mentions archive hiding", async () => {
-    const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
-    const idea = store.add(worktree, "в архив")
-
-    const out = text(await tool(tools, "idea_update").execute({ id: idea.id, status: "documented" }, toolCtx))
-
-    expect(out).toContain("documented")
-    expect(out).toContain("в архиве")
-    expect(store.find(worktree, idea.id)?.status).toBe("documented")
+    expect(out).toContain("не найдена")
   })
 
   test("blank text is rejected without erasing the stored idea (C1)", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
     const idea = store.add(worktree, "важный текст")
 
     const out = text(await tool(tools, "idea_update").execute({ id: idea.id, text: "   " }, toolCtx))
@@ -227,24 +223,25 @@ describe("idea_update", () => {
     expect(store.find(worktree, idea.id)?.text).toBe("важный текст") // текст не тронут
   })
 
-  test("text patch rewrites the stored text (positive path beside the C1 guard)", async () => {
-    // Arrange — правка текста через тул проверена только на отказ (C1), позитивный путь — нет
+  test("text patch rewrites the stored text and echoes it back", async () => {
+    // Arrange — правка текста: единственное, что осталось тулу
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
     const idea = store.add(worktree, "черновик формулировки")
 
-    // Act
-    const out = text(await tool(tools, "idea_update").execute({ id: idea.id, text: "уточнённая формулировка" }, toolCtx))
+    // Act — многострочный текст сохраняется одной строкой
+    const out = text(await tool(tools, "idea_update").execute({ id: idea.id, text: "уточнённая\nформулировка" }, toolCtx))
 
     // Assert
     expect(out).toContain("Обновлено")
+    expect(out).toContain("уточнённая формулировка")
     expect(store.find(worktree, idea.id)?.text).toBe("уточнённая формулировка")
   })
 
   test("store failure returns error string instead of throwing", async () => {
-    const tools = create(badRoot, fakeSession("ses_x").ctx)
+    const tools = create(badRoot, fakeSession("ses_x").ctx, new Set<string>())
 
-    const out = text(await tool(tools, "idea_update").execute({ id: "idea_x", status: "done" }, toolCtx))
+    const out = text(await tool(tools, "idea_update").execute({ id: "idea_x", text: "новый текст" }, toolCtx))
 
     expect(out).toContain("Ошибка хранилища")
   })
@@ -253,14 +250,14 @@ describe("idea_update", () => {
 describe("idea_start", () => {
   test("unknown id reports not found", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
 
     expect(text(await tool(tools, "idea_start").execute({ id: "idea_missing" }, toolCtx))).toContain("не найдена")
   })
 
   test("rejects ideas that are not pending", async () => {
     const worktree = await root()
-    const tools = create(() => worktree, fakeSession("ses_x").ctx)
+    const tools = build(worktree, fakeSession("ses_x"))
     const idea = store.add(worktree, "уже в работе")
     store.update(worktree, idea.id, { status: "in_progress" })
 
@@ -273,11 +270,11 @@ describe("idea_start", () => {
     // Arrange
     const worktree = await root()
     const spy = fakeSession("ses_bg_1")
-    const tools = create(() => worktree, spy.ctx)
+    const list = build(worktree, spy)
     const idea = store.add(worktree, "написать тесты плагина")
 
     // Act
-    const out = text(await tool(tools, "idea_start").execute({ id: idea.id }, toolCtx))
+    const out = text(await tool(list, "idea_start").execute({ id: idea.id }, toolCtx))
 
     // Assert — статус и ответ
     const stored = store.find(worktree, idea.id)
@@ -290,24 +287,28 @@ describe("idea_start", () => {
     expect(created.title).toContain("написать тесты плагина")
     expect(created.agent).toBe("build")
 
-    // Миссия адресована фоновой сессии, с инструкцией idea_update;
-    // текст идеи обрамлён как данные (анти-инъекция)
+    // Созданная сессия — в реестре фоновых: насос закроет её идеи по succeeded
+    expect([...spy.background]).toEqual(["ses_bg_1"])
+
+    // Миссия адресована фоновой сессии: идея как данные (анти-инъекция),
+    // документирование результата — да, протокол idea_update — нет
     const prompted = spy.prompted.value as { sessionID: string; text: string }
     expect(prompted.sessionID).toBe("ses_bg_1")
     expect(prompted.text).toContain(idea.id)
-    expect(prompted.text).toContain("idea_update")
-    expect(prompted.text).toContain("<<<")
-    expect(prompted.text).toContain(">>>")
+    expect(prompted.text).toContain("<<<\nнаписать тесты плагина\n>>>")
+    expect(prompted.text).toContain("Задокументируй результат")
+    expect(prompted.text).not.toContain("idea_update")
+    expect(prompted.text).not.toContain("status=")
   })
 
   test("api failure rolls the idea back to pending (C2)", async () => {
     // Arrange
     const worktree = await root()
-    const tools = create(() => worktree, failingSession())
+    const list = create(() => worktree, failingSession(), new Set<string>())
     const idea = store.add(worktree, "упадёт при запуске")
 
     // Act
-    const out = text(await tool(tools, "idea_start").execute({ id: idea.id }, toolCtx))
+    const out = text(await tool(list, "idea_start").execute({ id: idea.id }, toolCtx))
 
     // Assert — идея не залипла in_progress без сессии
     expect(out).toContain("возвращена в pending")

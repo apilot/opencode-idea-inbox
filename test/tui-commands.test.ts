@@ -236,7 +236,7 @@ describe("keymap-слой", () => {
 })
 
 describe("take", () => {
-  test("отправляет миссию с протоколом idea_update в текущую сессию", async () => {
+  test("отправляет миссию без протокола idea_update в текущую сессию", async () => {
     // Arrange
     const dir = await root()
     const idea = store.add(dir, "задача из пикера")
@@ -248,15 +248,17 @@ describe("take", () => {
     byId(layer(stub), `idea-inbox.take.${idea.id}`).run()
     await settle()
 
-    // Assert — миссия содержит id, обе инструкции статусов и анти-инъекцию
+    // Assert — миссия содержит id и анти-инъекцию; статусы ставит код, не модель
     expect(stub.prompts).toHaveLength(1)
     expect(stub.prompts[0]?.sessionID).toBe("ses_main")
     expect(stub.prompts[0]?.text).toContain(idea.id)
-    expect(stub.prompts[0]?.text).toContain("status=in_progress")
-    expect(stub.prompts[0]?.text).toContain("status=done")
-    expect(stub.prompts[0]?.text).toContain("<<<")
-    expect(stub.prompts[0]?.text).toContain(">>>")
+    expect(stub.prompts[0]?.text).toContain(`<<<\nзадача из пикера\n>>>`)
     expect(stub.prompts[0]?.text).toContain("DATA")
+    expect(stub.prompts[0]?.text).not.toContain("idea_update")
+    expect(stub.prompts[0]?.text).not.toContain("status=")
+    // статус поставил код пикера, привязка — текущая сессия
+    expect(store.find(dir, idea.id)?.status).toBe("in_progress")
+    expect(store.find(dir, idea.id)?.sessionID).toBe("ses_main")
     expect(stub.toasts.some((toast) => toast.message.includes("▶"))).toBeTrue()
 
     off()
