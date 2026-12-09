@@ -1,0 +1,33 @@
+# Typecheck and tests on every push to master and every pull request: the
+# same checks release.yml runs before it publishes. No secrets are used and
+# nothing is published.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Test
+        run: bun test
