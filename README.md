@@ -50,8 +50,8 @@ Supported versions for the current v2 release:
 | Component | Version |
 | --------- | ------- |
 | opencode host | ≥ 2.4.5 |
-| `@opencode/plugin` (SDK) | 2.5.0 |
-| `@opencode/theme` | 2.5.0 |
+| `@opencode/plugin` (SDK) | 2.5.1 |
+| `@opencode/theme` | 2.5.1 |
 | OpenTUI (`@opentui/core`, `@opentui/solid`) | 0.9.13 |
 
 > **The #1 "it doesn't load" cause:** opencode **v2** reads the `plugins` key
