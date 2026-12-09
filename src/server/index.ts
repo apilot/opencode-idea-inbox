@@ -2,7 +2,13 @@ import { Plugin } from "@opencode/plugin"
 import { createRoot } from "../root.js"
 import * as store from "../store.js"
 import { create as createCommands } from "./commands.js"
-import { create } from "./tools.js"
+import { create as createTools } from "./tools.js"
+
+/** Часть события шины, которой пользуется цикл: тип и payload. */
+interface BusEvent {
+  type: string
+  data?: unknown
+}
 
 /**
  * Типы событий, которые обрабатывает цикл насоса. Подписка — только на них:
@@ -11,6 +17,7 @@ import { create } from "./tools.js"
  * цикла в этом файле.
  */
 export const EVENT_TYPES = [
+  "session.execution.started",
   "session.execution.succeeded",
   "session.execution.interrupted",
   "session.execution.failed",
@@ -48,6 +55,76 @@ function sessionIDOf(data: unknown): string | undefined {
 }
 
 /**
+ * Бегут ли у сессии прямые дочерние сессии (субагенты). opencode 2.5.0
+ * публикует session.execution.succeeded по концу каждого хода сессии, даже
+ * когда её субагенты ещё работают: их отчёт потом будит сессию, и у неё
+ * будет ещё один ход. Бегущие дочерние и значат «миссия ещё идёт».
+ *
+ * Бегущую сессию видно только по шине: started пришёл, терминального
+ * события ещё не было (ready-состояния чужих сессий в SDK плагина нет).
+ */
+async function hasRunningChildren(ctx: Plugin.Context, running: Running, sessionID: string): Promise<boolean> {
+  const children = await ctx.session.list({ parentID: sessionID })
+  return children.data.some((child) => running.has(child.id))
+}
+
+/** Состояние цикла: где стор, реестр фоновых миссий и бегущие сессии. */
+interface Pump {
+  root: () => string
+  ctx: Plugin.Context
+  background: Set<string>
+  running: Running
+}
+
+type Running = Set<string>
+
+/**
+ * succeeded закрывает фоновую миссию — если у её сессии не бегут субагенты:
+ * тогда не закрываем и сессию из реестра не выбрасываем, финальный succeeded
+ * после их отчёта закроет.
+ */
+async function succeedMission(sessionID: string, pump: Pump): Promise<void> {
+  if (!pump.background.has(sessionID)) return
+  if (await hasRunningChildren(pump.ctx, pump.running, sessionID)) return
+  pump.background.delete(sessionID)
+  settle(pump.root(), sessionID, "done")
+}
+
+/**
+ * Одно событие шины → финал сессий (см. EVENT_TYPES). Автоматически
+ * закрываются только фоновые миссии (idea_start, /ideas start): их сессии
+ * живут в реестре background. Интерактивные (пикер, /ideas run)
+ * принимаются явно — /ideas done.
+ */
+async function settleMission(event: BusEvent, pump: Pump): Promise<void> {
+  const sessionID = sessionIDOf(event.data)
+  if (sessionID === undefined) return
+  const { background, running } = pump
+  if (event.type === "session.execution.started") {
+    running.add(sessionID)
+    return
+  }
+  if (event.type === "session.deleted") {
+    // Сессии больше нет: идеи in_progress возвращаем в очередь независимо
+    // от того, была ли она миссией.
+    running.delete(sessionID)
+    background.delete(sessionID)
+    settle(pump.root(), sessionID, "pending")
+    return
+  }
+  // Терминальное событие хода: своя сессия больше не бежит.
+  running.delete(sessionID)
+  if (event.type === "session.execution.succeeded") {
+    await succeedMission(sessionID, pump)
+  } else if (event.type === "session.execution.interrupted" || event.type === "session.execution.failed") {
+    // Ход миссии оборвался без результата — идея назад в pending тем же
+    // путём, что при удалении сессии. Интерактивные не трогаем: прерывание
+    // там рядовое, приёмка остаётся явной (/ideas done).
+    if (background.delete(sessionID)) settle(pump.root(), sessionID, "pending")
+  }
+}
+
+/**
  * Серверная часть idea-inbox (V2): тулы для агента + автоматические
  * переходы статусов по событиям шины. UI и запуск сессий — в TUI-части.
  *
@@ -58,14 +135,10 @@ export default Plugin.define({
   id: "idea-inbox",
   async setup(ctx) {
     const root = createRoot(() => ctx.location.directory)
-
-    // Автоматически закрываются только фоновые миссии (idea_start,
-    // /ideas start): их сессии живут в этом реестре, в памяти процесса.
-    // Интерактивные (пикер, /ideas run) принимаются явно — /ideas done.
     const background = new Set<string>()
 
     const tools = await ctx.tool.transform((editor) => {
-      for (const tool of create(root, ctx, background)) editor.add(tool)
+      for (const tool of createTools(root, ctx, background)) editor.add(tool)
     })
 
     // Нативные слэш-команды /idea и /ideas — замена markdown-команд из v1.
@@ -73,42 +146,27 @@ export default Plugin.define({
       for (const command of createCommands(root, ctx, background)) editor.add(command)
     })
 
-    // Шина событий: succeeded закрывает фоновые миссии; interrupted, failed
-    // и deleted возвращают идеи in_progress в очередь. AbortSignal из
-    // cleanup останавливает цикл.
+    // Шина событий: started/терминальные события хода отмечают бегущие
+    // сессии; succeeded закрывает фоновые миссии; interrupted, failed и
+    // deleted возвращают идеи in_progress в очередь. AbortSignal из cleanup
+    // останавливает цикл.
     const controller = new AbortController()
-    const pump = (async () => {
+    const pump: Pump = { root, ctx, background, running: new Set<string>() }
+    const loop = (async () => {
       for await (const event of ctx.event.subscribe({ types: [...EVENT_TYPES], signal: controller.signal })) {
         // Стор может быть временно недоступен (конкурентная запись → BUSY
-        // после таймаута): событие не должно ронять цикл — статус доедет
-        // следующим событием или явным /ideas done <id>.
+        // после таймаута), хост — не ответить на запрос дочерних сессий:
+        // событие не должно ронять цикл — статус доедет следующим событием
+        // или явным /ideas done <id>.
         try {
-          const sessionID = sessionIDOf(event.data)
-          if (sessionID === undefined) continue
-          // opencode 2.5.0 завершает ход событием session.execution.succeeded
-          // (session.idle не публикуется). delete() заодно проверяет членство:
-          // сессию не из реестра (интерактивную) насос не трогает, а закрытую
-          // миссию забывает — дальше эта сессия работает как обычная.
-          if (event.type === "session.execution.succeeded") {
-            if (background.delete(sessionID)) settle(root(), sessionID, "done")
-          } else if (event.type === "session.execution.interrupted" || event.type === "session.execution.failed") {
-            // Ход миссии оборвался без результата: идея назад в pending тем же
-            // путём, что при удалении сессии. Интерактивные не трогаем —
-            // прерывание там рядовое, приёмка остаётся явной (/ideas done).
-            if (background.delete(sessionID)) settle(root(), sessionID, "pending")
-          } else if (event.type === "session.deleted") {
-            // Сессии больше нет: идеи in_progress возвращаем в очередь независимо
-            // от того, была ли она миссией.
-            background.delete(sessionID)
-            settle(root(), sessionID, "pending")
-          }
+          await settleMission(event, pump)
         } catch {
-          // транзиентная ошибка стора — молча пропускаем
+          // транзиентная ошибка — молча пропускаем
         }
       }
     })()
     // Обрыв шины не должен ронять хост; причина видна в логах сервера.
-    void pump.catch(() => {})
+    void loop.catch(() => {})
 
     return () => {
       controller.abort()

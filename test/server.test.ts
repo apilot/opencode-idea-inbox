@@ -103,6 +103,15 @@ async function harness(directory: string) {
   const commands: CommandDefinition[] = []
   const registrations: RegistrationSpy[] = []
   const bus = eventBus()
+  /** Прямые дочерние сессии (субагенты) — ответ session.list по parentID. */
+  const children: { id: string; parentID: string }[] = []
+  const session = {
+    create: async () => ({ id: SESSION }),
+    prompt: async () => ({}),
+    list: async (input: { parentID?: string }) => ({
+      data: children.filter((child) => child.parentID === input.parentID),
+    }),
+  }
 
   const registration = (): RegistrationSpy => {
     const spy: RegistrationSpy = { disposed: false, dispose: async () => {} }
@@ -128,14 +137,11 @@ async function harness(directory: string) {
       },
     },
     event: { subscribe: (options: SubscribeOptions) => bus.subscribe(options) },
-    session: {
-      create: async () => ({ id: SESSION }),
-      prompt: async () => ({}),
-    },
+    session,
   } as unknown as Plugin.Context
 
   const cleanup = await plugin.setup(ctx)
-  return { tools, commands, registrations, bus, cleanup: cleanup ?? (() => {}) }
+  return { tools, commands, registrations, bus, children, session, cleanup: cleanup ?? (() => {}) }
 }
 
 type Harness = Awaited<ReturnType<typeof harness>>
@@ -160,6 +166,12 @@ const ideas = (h: Harness, args: string, sessionID = "ses_main"): Promise<void> 
 /** Терминальное событие хода сессии (v2.5.0: session.idle не публикуется). */
 const succeeded = async (h: Harness, sessionID = SESSION): Promise<void> => {
   h.bus.push({ type: "session.execution.succeeded", data: { sessionID } })
+  await flush()
+}
+
+/** Начало хода сессии — для субагента значит «бежит». */
+const started = async (h: Harness, sessionID: string): Promise<void> => {
+  h.bus.push({ type: "session.execution.started", data: { sessionID } })
   await flush()
 }
 
@@ -309,6 +321,101 @@ describe("session.execution.succeeded", () => {
 
     // Assert — сессия больше не фоновая миссия
     expect(store.find(worktree, later.id)?.status).toBe("in_progress")
+  })
+
+  describe("субагенты миссии (K10)", () => {
+    test("не закрывает миссию, пока у её сессии бегут дочерние сессии", async () => {
+      // Arrange — ход миссии окончен, но субагент ещё работает
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "миссия с субагентами")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      h.children.push({ id: "ses_child", parentID: SESSION })
+      await started(h, "ses_child")
+
+      // Act — промежуточный succeeded: отчёт субагента ещё разбудит сессию
+      await succeeded(h)
+
+      // Assert — идея и реестр на месте
+      expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+
+      // Финальный succeeded, когда субагенты закончились
+      await succeeded(h, "ses_child")
+      await succeeded(h)
+      expect(store.find(worktree, idea.id)?.status).toBe("done")
+    })
+
+    test("закончившиеся дочерние сессии миссию не удерживают", async () => {
+      // Arrange — субагент отчитался до конца хода миссии
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "субагенты уже отчитались")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      h.children.push({ id: "ses_child", parentID: SESSION })
+      await started(h, "ses_child")
+      await succeeded(h, "ses_child")
+
+      // Act
+      await succeeded(h)
+
+      // Assert
+      expect(store.find(worktree, idea.id)?.status).toBe("done")
+    })
+
+    test("упавшие или прерванные дочерние сессии миссию не удерживают", async () => {
+      // Arrange
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "субагент упал")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      h.children.push(
+        { id: "ses_failed", parentID: SESSION },
+        { id: "ses_interrupted", parentID: SESSION },
+      )
+      await started(h, "ses_failed")
+      await started(h, "ses_interrupted")
+      h.bus.push({ type: "session.execution.failed", data: { sessionID: "ses_failed", error: { type: "unknown", message: "boom" } } })
+      h.bus.push({ type: "session.execution.interrupted", data: { sessionID: "ses_interrupted", reason: "user" } })
+      await flush()
+
+      // Act
+      await succeeded(h)
+
+      // Assert
+      expect(store.find(worktree, idea.id)?.status).toBe("done")
+    })
+
+    test("бегущие сессии чужих родителей миссию не удерживают", async () => {
+      // Arrange — бегущий субагент принадлежит другой сессии
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "миссия без субагентов")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      await started(h, "ses_foreign_child")
+
+      // Act
+      await succeeded(h)
+
+      // Assert
+      expect(store.find(worktree, idea.id)?.status).toBe("done")
+    })
+
+    test("ошибка запроса дочерних сессий не закрывает миссию раньше времени", async () => {
+      // Arrange — хост не ответил на session.list
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "хост недоступен")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      h.session.list = async () => {
+        throw new Error("ipc down")
+      }
+
+      // Act
+      await succeeded(h)
+
+      // Assert — не знаю, закончилась ли миссия — не закрываю
+      expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    })
   })
 })
 
