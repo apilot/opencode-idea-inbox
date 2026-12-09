@@ -9,6 +9,12 @@ import type { Root } from "./root.js"
 
 const LIMIT = 36
 const POLL_MS = 2000
+/** Строки-состояния кадра под заголовком; непустой список — без строки. */
+const WAITING = "waiting for the project root…"
+const UNAVAILABLE = "list unavailable — retrying"
+const EMPTY = "empty — leader+z to capture an idea"
+/** Состояние кадра: ключ стора ещё не известен; чтение упало; список прочитан (возможно, пустой). */
+type View = { state: "waiting" } | { state: "failed" } | { state: "loaded"; ideas: Idea[] }
 /** События выполнения сессии: старт миссии и три её исхода — успех, прерывание, ошибка. */
 const EXECUTION_EVENTS = [
   "session.execution.started",
@@ -38,13 +44,20 @@ function color(status: IdeaStatus, theme: Plugin.Context["theme"]): RGBA {
  *
  * Реактивное состояние — ctx.storage.memory (стор хоста): чтения внутри
  * JSX-функций трекаются эффектами того же экземпляра solid, что и рендер.
+ * Кадр различает состояния: корень ещё не известен, сбой чтения базы
+ * («list unavailable» — сбой не маскируется под пусто), пусто, список.
  * opts.pollMs переопределяется в тестах.
  */
 export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: number } = {}): () => void {
   const diag = createDiag(root)
   diag.log("sb.register", { build: BUILD })
-  const [state, setState] = ctx.storage.memory("idea-inbox.sidebar", { initial: { ideas: [] as Idea[] } })
-  const ideas = (): Idea[] => state.ideas
+  const [state, setState] = ctx.storage.memory("idea-inbox.sidebar", { initial: { view: { state: "waiting" } as View } })
+  const view = (): View => state.view
+  /** Прочитанный список; до прочтения и после сбоя — пуст (кадр поясняет состояние строкой). */
+  const ideas = (): Idea[] => {
+    const current = view()
+    return current.state === "loaded" ? current.ideas : []
+  }
 
   // Диагностика живости: счётчик успешных чтений (раз в 30 — строка в лог)
   // и дешёвый снапшот id:status — post-mortem видно, что сайдбар реально
@@ -65,12 +78,12 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
       }
       if (refreshes % 30 === 0) diag.log("sb.alive", { count: next.length })
       setState((draft) => {
-        draft.ideas = next
+        draft.view = { state: "loaded", ideas: next }
       })
     } catch (error) {
       diag.log("sb.error", { message: String(error) })
       setState((draft) => {
-        draft.ideas = []
+        draft.view = { state: "failed" }
       })
     }
   }
@@ -103,9 +116,9 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
       return (
         <box>
           <text fg={theme.text.base}>{() => `Idea Inbox (${ideas().length})`}</text>
-          {() => ideas().length === 0 && (
-            <text fg={theme.text.muted}>empty — leader+z to capture an idea</text>
-          )}
+          {() => view().state === "waiting" && <text fg={theme.text.muted}>{WAITING}</text>}
+          {() => view().state === "failed" && <text fg={theme.text.feedback.error.base}>{UNAVAILABLE}</text>}
+          {() => view().state === "loaded" && ideas().length === 0 && <text fg={theme.text.muted}>{EMPTY}</text>}
           {() =>
             ideas()
               .slice(0, LIMIT)

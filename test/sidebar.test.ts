@@ -76,7 +76,6 @@ function stubBus() {
 function stubTui() {
   const claims: { append: string; render: () => unknown }[] = []
   const bus = stubBus()
-  const [memoryState, setMemoryState] = createStore({ ideas: [] as unknown[] })
   const ctx = {
     ui: {
       slot: (claim: { append: string; render: () => unknown }) => {
@@ -84,14 +83,16 @@ function stubTui() {
         return () => {}
       },
     },
-    // memory-стор как у хоста: реальный solid-store (клиентская сборка),
-    // мутатор — produce-семантика над драфтом
+    // memory-стор как у хоста: стартует с initial плагина, реальный solid-store
+    // (клиентская сборка), мутатор — produce-семантика над драфтом
     storage: {
-      memory: (_key: string, _options: { initial: object }) =>
-        [
+      memory: (_key: string, options: { initial: object }) => {
+        const [memoryState, setMemoryState] = createStore(options.initial as { view: unknown })
+        return [
           memoryState,
-          (mutation: (draft: { ideas: unknown[] }) => void) => setMemoryState(produce(mutation)),
-        ] as const,
+          (mutation: (draft: { view: unknown }) => void) => setMemoryState(produce(mutation)),
+        ] as const
+      },
     },
     data: { on: bus.on },
     theme: {
@@ -101,6 +102,7 @@ function stubTui() {
         feedback: {
           info: { base: RGBA.fromHex("#88aaff") },
           success: { base: RGBA.fromHex("#88ff88") },
+          error: { base: RGBA.fromHex("#ff8888") },
         },
       },
     },
@@ -199,6 +201,81 @@ describe("сайдбар: живой рендер бэклога", () => {
     expect(first).toContain("уже в бэклоге")
     expect(first).toMatch(/Idea Inbox \(1\)/)
     expect(first).not.toContain("empty")
+    off()
+  })
+})
+
+describe("сайдбар: состояния кадра", () => {
+  /** Директория с нечитаемым стором: файл БД — не SQLite, чтение падает. */
+  async function broken(): Promise<string> {
+    const dir = await root()
+    await fs.mkdir(path.join(dir, ".opencode", "idea-inbox"), { recursive: true })
+    await fs.writeFile(path.join(dir, ".opencode", "idea-inbox", "ideas.db"), "not a sqlite file")
+    return dir
+  }
+
+  test("ошибка чтения базы — кадр показывает «list unavailable», а не «empty»", async () => {
+    // Arrange — poll недоступен (60 с): кадр даёт только refresh при регистрации
+    const dir = await broken()
+    const { ctx, claims } = stubTui()
+    const off = register(ctx, ready(() => dir), { pollMs: 60_000 })
+    const tui = await testRender(() => claims[0]!.render() as never)
+    renders.push({ dispose: () => tui.renderer.destroy() })
+
+    // Act
+    await tui.flush()
+    const frame = tui.captureCharFrame()
+
+    // Assert — сбой виден пользователю, а не только в diag.log
+    expect(frame).toContain("list unavailable")
+    expect(frame).not.toContain("empty")
+    expect(frame).toMatch(/Idea Inbox \(0\)/)
+    off()
+  })
+
+  test("после ошибки чтение восстанавливается: список возвращается в кадр", async () => {
+    // Arrange — сайдбар читает здоровый стор
+    const dir = await root()
+    store.add(dir, "уже в бэклоге")
+    const dead = await broken()
+    let current = dir
+    const { ctx, claims } = stubTui()
+    const off = register(ctx, ready(() => current), { pollMs: 25 })
+    const tui = await testRender(() => claims[0]!.render() as never)
+    renders.push({ dispose: () => tui.renderer.destroy() })
+    expect(await frameOf(tui)).toContain("уже в бэклоге")
+
+    // Act 1 — корень указал на нечитаемый стор: сбой виден, устаревший список не выдаёт себя за текущий
+    current = dead
+    const failed = await frameOf(tui)
+    expect(failed).toContain("list unavailable")
+    expect(failed).not.toContain("уже в бэклоге")
+
+    // Act 2 — стор снова читается
+    current = dir
+    const healed = await frameOf(tui)
+
+    // Assert
+    expect(healed).toContain("уже в бэклоге")
+    expect(healed).not.toContain("list unavailable")
+    off()
+  })
+
+  test("ключ стора ещё не готов — кадр не выдаёт себя ни за пустой, ни за сбой", async () => {
+    // Arrange — хост ещё не назвал корень (готовность — см. «сайдбар: готовность корня»); poll недоступен
+    const { ctx, claims } = stubTui()
+    const off = register(ctx, ready(() => undefined), { pollMs: 60_000 })
+    const tui = await testRender(() => claims[0]!.render() as never)
+    renders.push({ dispose: () => tui.renderer.destroy() })
+
+    // Act
+    await tui.flush()
+    const frame = tui.captureCharFrame()
+
+    // Assert — ожидание, а не «пусто» и не «недоступен»
+    expect(frame).toContain("waiting for the project root")
+    expect(frame).not.toContain("empty")
+    expect(frame).not.toContain("list unavailable")
     off()
   })
 })
