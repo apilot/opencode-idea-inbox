@@ -8,6 +8,13 @@ import { BUILD, create as createDiag } from "./diag.js"
 
 const LIMIT = 36
 const POLL_MS = 2000
+/** События выполнения сессии: старт миссии и три её исхода — успех, прерывание, ошибка. */
+const EXECUTION_EVENTS = [
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.interrupted",
+  "session.execution.failed",
+] as const
 
 function color(status: IdeaStatus, theme: Plugin.Context["theme"]): RGBA {
   switch (status) {
@@ -24,8 +31,9 @@ function color(status: IdeaStatus, theme: Plugin.Context["theme"]): RGBA {
 
 /**
  * Сайдбар: живой список активных идей в слоте sidebar.content.
- * SQLite в WAL-режиме читается напрямую; обновление — короткий poll
- * (ловит записи агента из любой сессии) + событие session.idle.
+ * SQLite в WAL-режиме читается напрямую; обновление — события выполнения
+ * сессии (старт и исходы миссии) + короткий poll-страховка (ловит записи
+ * агента из любой сессии).
  *
  * Реактивное состояние — ctx.storage.memory (стор хоста): чтения внутри
  * JSX-функций трекаются эффектами того же экземпляра solid, что и рендер.
@@ -70,11 +78,13 @@ export function register(
     }
   }
 
-  // Короткий poll ловит записи агента из любой сессии (тулы idea_*),
-  // событие session.idle — момент завершения фоновой работы.
-  // opts.pollMs переопределяется в тестах.
+  // События выполнения сессии меняют статус идеи миссии (pending → in_progress
+  // → done или назад в pending) — сайдбар перерисовывается в момент перехода.
+  // session.idle не годится: на opencode 2.5.0 он объявлен в типах, но его
+  // никто не публикует. Poll остаётся страховкой: ловит записи агента из любой
+  // сессии (тулы idea_*). opts.pollMs переопределяется в тестах.
   const timer = setInterval(refresh, opts.pollMs ?? POLL_MS)
-  const offIdle = ctx.data.on("session.idle", refresh)
+  const offs = EXECUTION_EVENTS.map((type) => ctx.data.on(type, refresh))
 
   const unregister = ctx.ui.slot({
     append: "sidebar.content",
@@ -113,7 +123,7 @@ export function register(
 
   return () => {
     diag.log("sb.unregister", {})
-    offIdle()
+    offs.forEach((off) => off())
     clearInterval(timer)
     try {
       unregister()

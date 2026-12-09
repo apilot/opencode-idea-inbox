@@ -45,9 +45,33 @@ afterEach(async () => {
   roots.length = 0
 })
 
+/**
+ * Стаб шины событий хоста (ctx.data): on(type, handler) возвращает отписку,
+ * emit доставляет событие живым подписчикам типа — как настоящая шина.
+ */
+function stubBus() {
+  const handlers = new Map<string, Set<(event: unknown) => void>>()
+  const unsubscribed: string[] = []
+  return {
+    on: (type: string, handler: (event: unknown) => void) => {
+      handlers.set(type, (handlers.get(type) ?? new Set()).add(handler))
+      return () => {
+        handlers.get(type)?.delete(handler)
+        unsubscribed.push(type)
+      }
+    },
+    emit: (type: string, data: object) => {
+      handlers.get(type)?.forEach((handler) => handler({ type, data }))
+    },
+    types: (): string[] => [...handlers.keys()].sort(),
+    unsubscribed,
+  }
+}
+
 /** Минимальный стаб TUI-контекста: забираем render слота, тема — реальные RGBA. */
 function stubTui() {
   const claims: { append: string; render: () => unknown }[] = []
+  const bus = stubBus()
   const [memoryState, setMemoryState] = createStore({ ideas: [] as unknown[] })
   const ctx = {
     ui: {
@@ -65,7 +89,7 @@ function stubTui() {
           (mutation: (draft: { ideas: unknown[] }) => void) => setMemoryState(produce(mutation)),
         ] as const,
     },
-    data: { on: () => () => {} },
+    data: { on: bus.on },
     theme: {
       text: {
         base: RGBA.fromHex("#ffffff"),
@@ -77,7 +101,7 @@ function stubTui() {
       },
     },
   } as unknown as Plugin.Context
-  return { ctx, claims }
+  return { ctx, claims, bus }
 }
 
 describe("сайдбар: живой рендер бэклога", () => {
@@ -150,5 +174,78 @@ describe("сайдбар: живой рендер бэклога", () => {
     expect(two).toContain("первая после пустого")
     expect(two).toContain("вторая после пустого")
     off()
+  })
+})
+
+describe("сайдбар: обновление по событиям выполнения сессии", () => {
+  /** Четыре события, на которые подписан сайдбар; данные — как у хоста. */
+  const EXECUTION_EVENTS = [
+    { type: "session.execution.started", data: { sessionID: "ses_mission" } },
+    { type: "session.execution.succeeded", data: { sessionID: "ses_mission" } },
+    { type: "session.execution.interrupted", data: { sessionID: "ses_mission", reason: "user" } },
+    {
+      type: "session.execution.failed",
+      data: { sessionID: "ses_mission", error: { type: "provider.error", message: "boom" } },
+    },
+  ]
+  const expectedTypes = EXECUTION_EVENTS.map((event) => event.type).sort()
+
+  /** Сайдбар смонтирован, poll недоступен (60 с): кадр меняет только событие. */
+  async function mount(dir: string) {
+    const { ctx, claims, bus } = stubTui()
+    const off = register(ctx, () => dir, { pollMs: 60_000 })
+    const tui = await testRender(() => claims[0]!.render() as never)
+    renders.push({ dispose: () => tui.renderer.destroy() })
+    const frame = async (): Promise<string> => {
+      await tui.flush()
+      return tui.captureCharFrame()
+    }
+    return { bus, off, frame }
+  }
+
+  test("подписан ровно на четыре session.execution.* — мёртвый session.idle не слушается", async () => {
+    const dir = await root()
+    const { bus, off } = await mount(dir)
+
+    expect(bus.types()).toEqual(expectedTypes)
+    off()
+  })
+
+  for (const { type, data } of EXECUTION_EVENTS) {
+    test(`${type}: свежая запись видна сразу, не ждя poll`, async () => {
+      const dir = await root()
+      const { bus, off, frame } = await mount(dir)
+
+      // Запись пришла мимо UI — без события кадр её не знает
+      store.add(dir, "запись до события")
+      expect(await frame()).not.toContain("запись до события")
+
+      // Act
+      bus.emit(type, data)
+
+      // Assert
+      expect(await frame()).toContain("запись до события")
+      off()
+    })
+  }
+
+  test("dispose снимает все подписки: события больше не обновляют кадр", async () => {
+    const dir = await root()
+    store.add(dir, "первая идея")
+    const { bus, off, frame } = await mount(dir)
+
+    bus.emit("session.execution.started", { sessionID: "ses_mission" })
+    expect(await frame()).toMatch(/Idea Inbox \(1\)/)
+
+    // Act — dispose, затем новая запись и все четыре события
+    off()
+    store.add(dir, "вторая идея")
+    EXECUTION_EVENTS.forEach(({ type, data }) => bus.emit(type, data))
+    const after = await frame()
+
+    // Assert — кадр не изменился, каждая отписка вызвана ровно один раз
+    expect(after).toMatch(/Idea Inbox \(1\)/)
+    expect(after).not.toContain("вторая идея")
+    expect([...bus.unsubscribed].sort()).toEqual(expectedTypes)
   })
 })
