@@ -19,19 +19,13 @@ function resolve(candidates: (string | undefined)[]): string {
 
 /**
  * Переводит идеи привязанной сессии: succeeded → done, deleted → обратно
- * в pending.
+ * в pending. Оба события трогают только идеи in_progress — done и
+ * documented уже история, удаление сессии их не откатывает.
  */
 function settle(worktree: string, sessionID: string, kind: "succeeded" | "deleted"): void {
-  const mine = store.forSession(worktree, sessionID)
-  if (mine.length === 0) return
-
-  for (const idea of mine) {
-    if (kind === "succeeded") {
-      if (idea.status !== "in_progress") continue
-      store.update(worktree, idea.id, { status: "done" })
-      continue
-    }
-    store.update(worktree, idea.id, { status: "pending", sessionID: null })
+  const running = store.forSession(worktree, sessionID).filter((idea) => idea.status === "in_progress")
+  for (const idea of running) {
+    store.update(worktree, idea.id, kind === "succeeded" ? { status: "done" } : { status: "pending", sessionID: null })
   }
 }
 
@@ -79,7 +73,8 @@ export default Plugin.define({
     })
 
     // Шина событий: succeeded закрывает фоновые миссии, deleted возвращает
-    // их идеи в очередь. AbortSignal из cleanup останавливает цикл.
+    // в очередь идеи in_progress удалённой сессии. AbortSignal из cleanup
+    // останавливает цикл.
     const controller = new AbortController()
     const pump = (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {

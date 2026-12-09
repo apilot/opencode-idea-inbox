@@ -2,9 +2,11 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import type { Plugin } from "@opencode/plugin"
 import type { CommandDefinition, CommandInvocation } from "@opencode/plugin/promise/command"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
 import { create as createCommands } from "../src/server/commands.js"
+import plugin from "../src/server/index.js"
 import { create } from "../src/server/tools.js"
 import * as store from "../src/store.js"
 
@@ -59,13 +61,67 @@ function fakeSession(): ServerContext {
   } as unknown as ServerContext
 }
 
-/** Прямая форма /ideas — в сессии ses_test, как и тулы. */
-const ideas = (commands: CommandDefinition[], args: string): Promise<void> =>
+/** Прямая форма /ideas — по умолчанию в сессии ses_test, как и тулы. */
+const ideas = (commands: CommandDefinition[], args: string, sessionID = "ses_test"): Promise<void> =>
   command(commands, "ideas").execute({
-    sessionID: "ses_test" as CommandInvocation["sessionID"],
+    sessionID: sessionID as CommandInvocation["sessionID"],
     prompt: { text: args },
     delivery: "steer",
   })
+
+/** Событие шины V2: {type, data}. */
+type BusEvent = { type: string; data?: unknown }
+
+/**
+ * Ручная шина: push() кормит насос событий плагина (server/index.ts),
+ * сам объект — async-итерируемый, как настоящий EventDomain.
+ */
+function eventBus() {
+  const queue: BusEvent[] = []
+  const waiters: (() => void)[] = []
+  return {
+    push(event: BusEvent): void {
+      queue.push(event)
+      waiters.shift()?.()
+    },
+    [Symbol.asyncIterator]() {
+      return {
+        next: async (): Promise<IteratorResult<BusEvent>> => {
+          while (queue.length === 0) await new Promise<void>((resolve) => waiters.push(resolve))
+          return { value: queue.shift()!, done: false }
+        },
+      }
+    },
+  }
+}
+
+/** Прокачка микротасков: насос плагина читает шину асинхронно. */
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+/**
+ * Плагин целиком (server/index.ts) над ручной шиной — возвращает его команды.
+ * Регистрации тулов здесь не нужны: переходы по session.* делает насос событий.
+ */
+async function setup(directory: string, bus: AsyncIterable<BusEvent>): Promise<CommandDefinition[]> {
+  const commands: CommandDefinition[] = []
+  const registration = { dispose: async () => {} }
+  const ctx = {
+    location: { directory },
+    tool: { transform: async () => registration },
+    command: {
+      transform: async (callback: (editor: unknown) => void) => {
+        callback({ add: (definition: CommandDefinition) => commands.push(definition) })
+        return registration
+      },
+    },
+    event: { subscribe: () => bus },
+    session: fakeSession().session,
+  } as unknown as Plugin.Context
+  await plugin.setup(ctx)
+  return commands
+}
 
 describe("жизненный цикл идеи: тулы агента + прямые команды /ideas", () => {
   test("add → run → done остаются активными, documented уходит в архив, updatedAt растёт", async () => {
@@ -130,5 +186,37 @@ describe("жизненный цикл идеи: тулы агента + прям
     expect(stamps[0]).toBe("2026-09-13T10:00:00.000Z")
     expect(stamps.at(-1)).toBe("2026-09-13T10:03:00.000Z")
     expect(store.find(worktree, id)?.createdAt).toBe("2026-09-13T10:00:00.000Z")
+  })
+})
+
+describe("удаление сессии", () => {
+  test("в pending возвращаются только in_progress идеи сессии; done и documented не трогаются", async () => {
+    // Arrange — три идеи одной сессии: одна в работе, две закрыты явными командами
+    const worktree = await root()
+    const bus = eventBus()
+    const definitions = await setup(worktree, bus)
+    const running = store.add(worktree, "сессию удалили во время работы")
+    const finished = store.add(worktree, "успела стать done")
+    const archived = store.add(worktree, "успела уйти в архив")
+    for (const { id } of [running, finished, archived]) await ideas(definitions, `run ${id}`, "ses_gone")
+    await ideas(definitions, `done ${finished.id}`, "ses_gone")
+    await ideas(definitions, `documented ${archived.id}`, "ses_gone")
+    // чужая идея в работе — в другой сессии
+    const foreign = store.add(worktree, "чужая сессия")
+    store.update(worktree, foreign.id, { status: "in_progress", sessionID: "ses_other" })
+
+    // Act
+    bus.push({ type: "session.deleted", data: { sessionID: "ses_gone" } })
+    await flush()
+
+    // Assert — вернулась единственная взятая в работу; закрытые и чужие не тронуты
+    const after = (id: string) => store.find(worktree, id)
+    expect(after(running.id)?.status).toBe("pending")
+    expect(after(running.id)?.sessionID).toBeNull()
+    expect(after(finished.id)?.status).toBe("done")
+    expect(after(finished.id)?.sessionID).toBe("ses_gone")
+    expect(after(archived.id)?.status).toBe("documented")
+    expect(after(foreign.id)?.status).toBe("in_progress")
+    expect(store.byStatus(worktree, "pending").map((idea) => idea.id)).toEqual([running.id])
   })
 })

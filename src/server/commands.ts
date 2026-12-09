@@ -65,24 +65,41 @@ function isDirect(verb: string | undefined): verb is "done" | "documented" | "ru
   return verb !== undefined && FORMS.includes(verb)
 }
 
-/** Чистый разбор аргументов /ideas: глагол + id, лишние токены — фолбэк. */
+/** Чистый разбор аргументов /ideas: глагол (в любом регистре) + id как есть, лишние токены — фолбэк. */
 export function parseIdeas(args: string): Form {
-  const [verb, id, ...rest] = args.trim().split(/\s+/)
+  const [raw, id, ...rest] = args.trim().split(/\s+/)
+  const verb = raw?.toLowerCase()
   if (isDirect(verb) && id !== undefined && rest.length === 0) return { form: verb, id }
   return verb === "done" && id === undefined ? { form: "done" } : { form: "fallback" }
 }
 
+/**
+ * Обращение к стору: сбой → ошибка команды с понятным текстом — та же
+ * формулировка, что у тулов (storeError в tools.ts), а не сырой SQLite.
+ * Команда бросает Error, хост покажет его текст в тосте.
+ */
+async function stored<T>(run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    throw new Error(`Ошибка хранилища idea-inbox: ${(error as Error).message}`)
+  }
+}
+
 /** Прямая запись статуса существующей идеи: /ideas done <id>, /ideas documented <id>. */
-function mark(worktree: string, id: string, status: "done" | "documented"): void {
-  if (store.update(worktree, id, { status }) === undefined) throw new Error(`Ошибка: идея \`${id}\` не найдена`)
+async function mark(worktree: string, id: string, status: "done" | "documented"): Promise<void> {
+  if ((await stored(() => store.update(worktree, id, { status }))) === undefined) {
+    throw new Error(`Ошибка: идея \`${id}\` не найдена`)
+  }
 }
 
 /** /ideas done без id: единственная in_progress идея текущей сессии; неоднозначность — ошибка со списком. */
-function close(worktree: string, sessionID: string): void {
-  const running = store.forSession(worktree, sessionID).filter((idea) => idea.status === "in_progress")
+async function close(worktree: string, sessionID: string): Promise<void> {
+  const mine = await stored(() => store.forSession(worktree, sessionID))
+  const running = mine.filter((idea) => idea.status === "in_progress")
   const only = running.length === 1 ? running[0] : undefined
   if (only !== undefined) {
-    store.update(worktree, only.id, { status: "done" })
+    await stored(() => store.update(worktree, only.id, { status: "done" }))
     return
   }
   const ids = running.map((idea) => `\`${idea.id}\``).join(", ")
@@ -99,11 +116,11 @@ function close(worktree: string, sessionID: string): void {
  */
 async function run(deps: Deps, input: CommandInvocation, id: string): Promise<void> {
   const worktree = deps.root()
-  const claimed = claim(worktree, id)
+  const claimed = await stored(() => claim(worktree, id))
   if (!claimed.ok) throw new Error(claimed.message)
 
   try {
-    store.update(worktree, id, { sessionID: input.sessionID })
+    await stored(() => store.update(worktree, id, { sessionID: input.sessionID }))
     await deps.session.prompt({
       ...input.prompt,
       sessionID: input.sessionID,
@@ -128,7 +145,7 @@ async function apply(form: Direct, deps: Deps, input: CommandInvocation): Promis
       return run(deps, input, form.id)
     case "start": {
       // Та же фоновая миссия, что у тула idea_start; отказ — ошибка команды.
-      const started = await start(deps, form.id)
+      const started = await stored(() => start(deps, form.id))
       if (!started.ok) throw new Error(started.message)
       return
     }

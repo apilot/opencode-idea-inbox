@@ -150,7 +150,7 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
     {
       name: "idea_start",
       description:
-        "Отправить идею из бэклога idea-inbox в работу: создаёт фоновую сессию, помечает идею in_progress. По завершении (session.idle) идея автоматически станет done.",
+        "Отправить идею из бэклога idea-inbox в работу: создаёт фоновую сессию, помечает идею in_progress. Статусы ставит плагин, а не модель: фоновая миссия закроется (done), когда её сессия успешно завершит работу.",
       input: {
         type: "object",
         properties: {

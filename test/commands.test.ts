@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -114,6 +114,14 @@ describe("parseIdeas", () => {
 
   test("краевые пробелы и повторы пробелов не мешают разбору", () => {
     expect(parseIdeas("  run   idea_ab12cd  ")).toEqual({ form: "run", id: "idea_ab12cd" })
+  })
+
+  test("глагол в любом регистре, id — как есть", () => {
+    expect(parseIdeas("Run idea_ab12cd")).toEqual({ form: "run", id: "idea_ab12cd" })
+    expect(parseIdeas("START idea_ab12cd")).toEqual({ form: "start", id: "idea_ab12cd" })
+    expect(parseIdeas("Done")).toEqual({ form: "done" })
+    // id не приводится к нижнему регистру: стор различает регистр
+    expect(parseIdeas("DOCUMENTED IDEA_AB12CD")).toEqual({ form: "documented", id: "IDEA_AB12CD" })
   })
 
   test("всё остальное — фолбэк модели", () => {
@@ -239,6 +247,28 @@ describe("/ideas run", () => {
     await expect(invoke(ideas, `run ${idea.id}`)).rejects.toThrow("только pending")
     expect(spy.prompted.value).toBeUndefined()
     expect(store.find(worktree, idea.id)?.sessionID).toBe("ses_other")
+  })
+
+  test("атомарный claim === false: идею успел захватить параллельный вызов — отказ, стор и миссия не тронуты", async () => {
+    // Arrange — идея уже взята в работу: статус и привязка как после первого запуска
+    const worktree = await root()
+    const spy = fakeSession()
+    const ideas = byName(commands(worktree, spy), "ideas")
+    const stale = store.add(worktree, "гонка за идею")
+    await invoke(ideas, `run ${stale.id}`)
+    const taken = store.find(worktree, stale.id)
+    spy.prompted.value = undefined
+
+    // Гонка между find и claim: find вернул устаревший pending-снимок, а строку уже взяли
+    const find = spyOn(store, "find").mockReturnValue(stale)
+    try {
+      // Act + Assert
+      await expect(invoke(ideas, `run ${stale.id}`)).rejects.toThrow("параллельным вызовом")
+    } finally {
+      find.mockRestore()
+    }
+    expect(store.find(worktree, stale.id)).toEqual(taken)
+    expect(spy.prompted.value).toBeUndefined()
   })
 
   test("сбой отправки откатывает идею в pending без привязки", async () => {
@@ -383,6 +413,20 @@ describe("/ideas documented", () => {
     const ideas = byName(commands(worktree, fakeSession()), "ideas")
 
     await expect(invoke(ideas, "documented idea_missing")).rejects.toThrow("не найдена")
+  })
+})
+
+describe("недоступный стор", () => {
+  test("прямые формы бросают понятную ошибку хранилища — как тулы, не сырой SQLite", async () => {
+    // Arrange — корень, в котором стор не может создать каталог
+    const spy = fakeSession()
+    const ideas = byName(create(() => "/proc/idea-inbox-cannot-exist", spy.ctx, spy.background), "ideas")
+
+    // Act + Assert — текст для тоста тот же, что у тулов (storeError в tools.ts)
+    for (const args of ["done idea_x", "documented idea_x", "done", "run idea_x", "start idea_x"]) {
+      await expect(invoke(ideas, args), `/ideas ${args}`).rejects.toThrow("Ошибка хранилища idea-inbox")
+    }
+    expect(spy.prompted.value).toBeUndefined()
   })
 })
 
