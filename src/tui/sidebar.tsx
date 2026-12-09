@@ -83,6 +83,8 @@ export function register(
   // session.idle не годится: на opencode 2.5.0 он объявлен в типах, но его
   // никто не публикует. Poll остаётся страховкой: ловит записи агента из любой
   // сессии (тулы idea_*). opts.pollMs переопределяется в тестах.
+  // Первый кадр — сразу: без этого сайдбар рисует «empty» до первого тика.
+  refresh()
   const timer = setInterval(refresh, opts.pollMs ?? POLL_MS)
   const offs = EXECUTION_EVENTS.map((type) => ctx.data.on(type, refresh))
 

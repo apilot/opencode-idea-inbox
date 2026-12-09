@@ -175,6 +175,28 @@ describe("сайдбар: живой рендер бэклога", () => {
     expect(two).toContain("вторая после пустого")
     off()
   })
+
+  test("первый кадр показывает бэклог сразу, не ждя poll-тика", async () => {
+    // Arrange — идеи уже в сторе ДО монтирования; poll недоступен (60 с).
+    // frameOf здесь не годится: его сон 90мс даёт первому тику успеть и
+    // маскирует отсутствие мгновенного refresh при регистрации.
+    const dir = await root()
+    store.add(dir, "уже в бэклоге")
+    const { ctx, claims } = stubTui()
+    const off = register(ctx, () => dir, { pollMs: 60_000 })
+    const tui = await testRender(() => claims[0]!.render() as never)
+    renders.push({ dispose: () => tui.renderer.destroy() })
+
+    // Act — кадр сразу после монтирования, без wall-clock сна
+    await tui.flush()
+    const first = tui.captureCharFrame()
+
+    // Assert — успеть мог только refresh при регистрации
+    expect(first).toContain("уже в бэклоге")
+    expect(first).toMatch(/Idea Inbox \(1\)/)
+    expect(first).not.toContain("empty")
+    off()
+  })
 })
 
 describe("сайдбар: обновление по событиям выполнения сессии", () => {
