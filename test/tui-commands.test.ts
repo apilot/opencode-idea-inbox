@@ -56,7 +56,7 @@ function memoryStore() {
 }
 
 /** Минимальный TUI-контекст: слой/диалоги/тосты/роутер пишутся в логи. */
-function stubTui(opts: { promptFails?: boolean } = {}) {
+function stubTui(opts: { promptFails?: boolean; promptPending?: () => Promise<unknown> } = {}) {
   const factories: (() => LayerSnapshot)[] = []
   const prompts: { sessionID: string; text: string }[] = []
   const toasts: { message: string; variant: string }[] = []
@@ -152,7 +152,8 @@ function stubTui(opts: { promptFails?: boolean } = {}) {
         prompt: async (args: { sessionID: string; text: string }) => {
           if (opts.promptFails) throw new Error("submit boom")
           prompts.push(args)
-          return {}
+          // Ответ сервера можно задержать: промт ждёт чужого промиса.
+          return opts.promptPending?.() ?? {}
         },
       },
     },
@@ -176,6 +177,17 @@ const byId = (snapshot: LayerSnapshot, id: string): LayerCommand => {
 
 /** run()-колбэки асинхронны внутри — даём микротаскам прокрутиться. */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 10))
+
+/** Ответ сервера на mission-промт, разрешаемый руками теста. */
+function deferred(): { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void } {
+  let resolve!: () => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 
 const ids = (snapshot: LayerSnapshot): string[] => snapshot.commands.map((command) => command.id)
 
@@ -325,6 +337,47 @@ describe("take", () => {
     expect(stub.toasts.some((toast) => toast.message.includes("Open a session first"))).toBeTrue()
 
     off()
+  })
+
+  test("cleanup плагина: поздний успех take не трогает ctx — тоста нет, статус записан", async () => {
+    // Arrange — промт ушёл, ответ сервера ещё в пути
+    const dir = await root()
+    const idea = store.add(dir, "миссия в полёте")
+    const response = deferred()
+    const stub = stubTui({ promptPending: () => response.promise })
+    const off = register(stub.ctx, () => dir)
+    byId(layer(stub), `idea-inbox.take.${idea.id}`).run()
+    expect(stub.prompts).toHaveLength(1)
+
+    // Act — плагин выгружен раньше, чем сервер ответил
+    off()
+    response.resolve()
+    await settle()
+
+    // Assert — разобранный ctx не тронут; факт отправки зафиксирован в сторе
+    expect(stub.toasts).toHaveLength(0)
+    expect(store.find(dir, idea.id)?.status).toBe("in_progress")
+  })
+
+  test("cleanup плагина: поздний сбой take не трогает ctx — тоста нет, след в diag есть", async () => {
+    // Arrange — та же задержка ответа
+    const dir = await root()
+    const idea = store.add(dir, "обречённая миссия")
+    const response = deferred()
+    const stub = stubTui({ promptPending: () => response.promise })
+    const off = register(stub.ctx, () => dir)
+    byId(layer(stub), `idea-inbox.take.${idea.id}`).run()
+
+    // Act
+    off()
+    response.reject(new Error("late boom"))
+    await settle()
+
+    // Assert — error-тост не показан; фейл оставил след, идея осталась ○
+    expect(stub.toasts).toHaveLength(0)
+    expect(store.find(dir, idea.id)?.status).toBe("pending")
+    const diag = await fs.readFile(path.join(dir, ".opencode", "idea-inbox", "diag.log"), "utf8")
+    expect(diag).toContain("cmd.take.fail")
   })
 })
 
