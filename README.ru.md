@@ -1,7 +1,7 @@
 # opencode-idea-inbox
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
-[![opencode](https://img.shields.io/badge/opencode-v2%20%E2%89%A52.4.0-blue)](https://opencode.ai)
+[![opencode](https://img.shields.io/badge/opencode-v2%20%E2%89%A52.4.5-blue)](https://opencode.ai)
 [![npm](https://img.shields.io/npm/v/opencode-idea-inbox)](https://www.npmjs.com/package/opencode-idea-inbox)
 
 [English](./README.md) | **Русский**
@@ -39,10 +39,19 @@
 
 | Ваш opencode           | Устанавливать                          | Где живёт |
 | ---------------------- | -------------------------------------- | --------- |
-| **v2** (≥ 2.4.0)       | `opencode-idea-inbox` (`latest`)       | ветка [`master`](https://github.com/apilot/opencode-idea-inbox/tree/master) (по умолчанию) |
+| **v2** (≥ 2.4.5)       | `opencode-idea-inbox` (`latest`)       | ветка [`master`](https://github.com/apilot/opencode-idea-inbox/tree/master) (по умолчанию) |
 | **v1**                 | `opencode-idea-inbox@legacy-v1` (сейчас 0.3.5) | ветка [`legacy-v1`](https://github.com/apilot/opencode-idea-inbox/tree/legacy-v1) |
 
 Не уверены, что у вас? Проверьте `opencode --version`.
+
+Поддерживаемые версии текущего релиза v2:
+
+| Компонент | Версия |
+| --------- | ------ |
+| хост opencode | ≥ 2.4.5 |
+| `@opencode/plugin` (SDK) | 2.5.0 |
+| `@opencode/theme` | 2.5.0 |
+| OpenTUI (`@opentui/core`, `@opentui/solid`) | 0.9.13 |
 
 > **Причина №1 «не загружается»:** opencode **v2** читает ключ `plugins`
 > (множественное число) и молча игнорирует v1-ключ `plugin`. Если после

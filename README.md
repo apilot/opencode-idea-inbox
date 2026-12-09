@@ -1,7 +1,7 @@
 # opencode-idea-inbox
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
-[![opencode](https://img.shields.io/badge/opencode-v2%20%E2%89%A52.4.0-blue)](https://opencode.ai)
+[![opencode](https://img.shields.io/badge/opencode-v2%20%E2%89%A52.4.5-blue)](https://opencode.ai)
 [![npm](https://img.shields.io/npm/v/opencode-idea-inbox)](https://www.npmjs.com/package/opencode-idea-inbox)
 
 **English** | [Русский](./README.ru.md)
@@ -40,10 +40,19 @@ There are two lines of this package, one per major version of opencode:
 
 | Your opencode              | Install                            | Where it lives |
 | -------------------------- | ---------------------------------- | -------------- |
-| **v2** (≥ 2.4.0)          | `opencode-idea-inbox` (`latest`)   | branch [`master`](https://github.com/apilot/opencode-idea-inbox/tree/master) (default) |
+| **v2** (≥ 2.4.5)          | `opencode-idea-inbox` (`latest`)   | branch [`master`](https://github.com/apilot/opencode-idea-inbox/tree/master) (default) |
 | **v1**                    | `opencode-idea-inbox@legacy-v1` (currently 0.3.5) | branch [`legacy-v1`](https://github.com/apilot/opencode-idea-inbox/tree/legacy-v1) |
 
 Not sure what you're running? Check `opencode --version`.
+
+Supported versions for the current v2 release:
+
+| Component | Version |
+| --------- | ------- |
+| opencode host | ≥ 2.4.5 |
+| `@opencode/plugin` (SDK) | 2.5.0 |
+| `@opencode/theme` | 2.5.0 |
+| OpenTUI (`@opentui/core`, `@opentui/solid`) | 0.9.13 |
 
 > **The #1 "it doesn't load" cause:** opencode **v2** reads the `plugins` key
 > (plural) and silently ignores the v1 `plugin` key. If nothing shows up after
