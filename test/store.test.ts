@@ -2,7 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { active, add, byStatus, claim, clear, clearDone, find, forSession, load, sanitize, update, remove, removeMany } from "../src/store.js"
+import { active, add, byStatus, claim, clear, clearDone, connect, find, forSession, load, sanitize, update, remove, removeMany } from "../src/store.js"
 
 const roots: string[] = []
 
@@ -16,6 +16,19 @@ afterEach(async () => {
   await Promise.all(roots.map((dir) => fs.rm(dir, { recursive: true, force: true })))
   roots.length = 0
 })
+
+/** Строка, не проходящая схему Idea: в стор попадает в обход add() — порча данных извне. */
+function insertBroken(worktree: string, id: string, status: string): void {
+  const stamp = new Date().toISOString()
+  connect(worktree).run(
+    "INSERT INTO ideas (id, text, status, created_at, updated_at, origin_session_id, session_id) VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+    [id, "текст битой строки", status, stamp, stamp],
+  )
+}
+
+/** diag.log плагина — туда стор пишет след отброшенной строки. */
+const diagLog = (worktree: string): Promise<string> =>
+  fs.readFile(path.join(worktree, ".opencode", "idea-inbox", "diag.log"), "utf8")
 
 describe("add", () => {
   test("inserts pending idea with timestamps and origin session", async () => {
@@ -319,5 +332,52 @@ describe("queries", () => {
 
     expect(forSession(worktree, "ses_work")).toHaveLength(1)
     expect(forSession(worktree, "ses_other")).toHaveLength(0)
+  })
+
+  test("a row that fails the schema is dropped with a trace in diag.log", async () => {
+    // Arrange — статус вне схемы: строка не проходит isIdea
+    const worktree = await root()
+    const healthy = add(worktree, "целая")
+    insertBroken(worktree, "idea_broken", "mystery")
+
+    // Act
+    const loaded = load(worktree)
+
+    // Assert — в выборке битой строки нет, но и бесследно она не исчезла
+    expect(loaded.map((idea) => idea.id)).toEqual([healthy.id])
+    const log = await diagLog(worktree)
+    expect(log.match(/store\.row\.dropped/g)).toHaveLength(1)
+    expect(log).toContain("idea_broken")
+    expect(log).toContain("mystery")
+    expect(log).not.toContain("текст битой строки") // текст идеи — не диагностика
+  })
+
+  test("polling does not repeat the trace of the same dropped row", async () => {
+    // Arrange — TUI перечитывает стор каждые 2 с: повторы заливали бы лог
+    const worktree = await root()
+    insertBroken(worktree, "idea_broken", "mystery")
+
+    // Act
+    load(worktree)
+    active(worktree)
+    load(worktree)
+
+    // Assert
+    expect((await diagLog(worktree)).match(/store\.row\.dropped/g)).toHaveLength(1)
+  })
+
+  test("find leaves the same trace instead of answering not found silently", async () => {
+    // Arrange
+    const worktree = await root()
+    insertBroken(worktree, "idea_broken", "mystery")
+
+    // Act
+    const found = find(worktree, "idea_broken")
+
+    // Assert
+    expect(found).toBeUndefined()
+    const log = await diagLog(worktree)
+    expect(log.match(/store\.row\.dropped/g)).toHaveLength(1)
+    expect(log).toContain("idea_broken")
   })
 })
