@@ -270,9 +270,9 @@ bun run typecheck   # tsc --noEmit (src + тесты)
 bun test            # полный набор: store, tools, server, commands, TUI, живой рендер
 ```
 
-Структура исходников: `src/store.ts` (SQLite-ядро), `src/server/` (тулы,
-слэш-команды, события сессий), `src/tui/` (команды палитры, слот сайдбара,
-резолвер worktree).
+Структура исходников: `src/store.ts` (SQLite-ядро), `src/root.ts` (резолвер
+worktree, общий для сервера и TUI), `src/server/` (тулы, слэш-команды,
+события сессий), `src/tui/` (команды палитры, слот сайдбара).
 
 Issues и PR приветствуются:
 <https://github.com/apilot/opencode-idea-inbox>.

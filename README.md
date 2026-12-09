@@ -273,9 +273,9 @@ bun run typecheck   # tsc --noEmit (src + tests)
 bun test            # full suite: store, tools, server, commands, TUI, live render
 ```
 
-Source layout: `src/store.ts` (SQLite core), `src/server/` (tools, slash
-commands, session events), `src/tui/` (palette commands, sidebar slot,
-worktree resolver).
+Source layout: `src/store.ts` (SQLite core), `src/root.ts` (worktree
+resolver shared by server and TUI), `src/server/` (tools, slash commands,
+session events), `src/tui/` (palette commands, sidebar slot).
 
 Issues and PRs are welcome at
 <https://github.com/apilot/opencode-idea-inbox>.

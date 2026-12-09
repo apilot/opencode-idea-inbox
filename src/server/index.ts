@@ -1,21 +1,8 @@
 import { Plugin } from "@opencode/plugin"
+import { createRoot } from "../root.js"
 import * as store from "../store.js"
 import { create as createCommands } from "./commands.js"
 import { create } from "./tools.js"
-
-/**
- * Резолвит рабочую директорию для стора — лениво, на каждый вызов.
- *
- * Глобальный сервер-инстанс может активировать плагин до привязки
- * проекта: тогда directory === "/" и mkdir "/.opencode" падает с EACCES.
- * Берём первый валидный путь, fallback — cwd процесса.
- */
-function resolve(candidates: (string | undefined)[]): string {
-  for (const path of candidates) {
-    if (path !== undefined && path !== "" && path !== "/") return path
-  }
-  return process.cwd()
-}
 
 /**
  * Переводит идеи привязанной сессии: succeeded → done, deleted → обратно
@@ -50,13 +37,13 @@ function sessionIDOf(data: unknown): string | undefined {
  * Серверная часть idea-inbox (V2): тулы для агента + автоматические
  * переходы статусов по событиям шины. UI и запуск сессий — в TUI-части.
  *
- * Путь из ctx.location capture'ится, но резолвится лениво (см. resolve):
- * в момент активации он может быть ещё не заполнен.
+ * Путь из ctx.location capture'ится, но резолвится лениво (общий с TUI
+ * резолвер src/root.ts): в момент активации он может быть ещё не заполнен.
  */
 export default Plugin.define({
   id: "idea-inbox",
   async setup(ctx) {
-    const root = () => resolve([ctx.location.directory])
+    const root = createRoot(() => ctx.location.directory)
 
     // Автоматически закрываются только фоновые миссии (idea_start,
     // /ideas start): их сессии живут в этом реестре, в памяти процесса.
