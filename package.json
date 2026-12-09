@@ -1,6 +1,6 @@
 {
   "name": "opencode-idea-inbox",
-  "version": "0.6.8",
+  "version": "0.7.0",
   "description": "Never lose a stray thought in opencode: park ideas in a sidebar backlog mid-conversation, then dispatch them to agents when you're ready. Like it? ⭐ the repo — at 25+ stars it joins the curated awesome-opencode list (opencode v2 plugin; v1 users -> opencode-idea-inbox@legacy-v1)",
   "license": "MIT",
   "author": "apilot",
@@ -24,11 +24,10 @@
     "./tui": "./src/tui/index.tsx"
   },
   "engines": {
-    "opencode": ">=2.4.0"
+    "opencode": ">=2.4.5"
   },
   "files": [
     "src",
-    "commands",
     "index.ts",
     "server.ts",
     "tui.ts",
@@ -42,7 +41,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.4.4"
+    "@opencode/plugin": "^2.5.0"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.9.4",
@@ -50,9 +49,10 @@
     "solid-js": ">=1.9.0"
   },
   "devDependencies": {
-    "@opencode/theme": "2.4.4",
-    "@opentui/core": "^0.9.12",
-    "@opentui/solid": "^0.9.12",
+    "@opencode/theme": "2.5.0",
+    "@opentui/core": "0.9.13",
+    "@opentui/keymap": "0.9.13",
+    "@opentui/solid": "0.9.13",
     "@types/bun": "^1.2.0",
     "@types/node": "^22.0.0",
     "solid-js": "^1.9.0",

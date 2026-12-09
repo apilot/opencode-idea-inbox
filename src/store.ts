@@ -129,7 +129,7 @@ export function byStatus(worktree: string, status?: IdeaStatus): Idea[] {
   return status === undefined ? active(worktree) : rows(connect(worktree), "SELECT * FROM ideas WHERE status = ? ORDER BY created_at, id", [status])
 }
 
-/** Идеи, привязанные к сессии (для реакций на session.idle / session.deleted). */
+/** Идеи, привязанные к сессии (автозакрытие фоновой миссии, session.deleted, /ideas done без id). */
 export function forSession(worktree: string, sessionID: string): Idea[] {
   return rows(connect(worktree), "SELECT * FROM ideas WHERE session_id = ?", [sessionID])
 }

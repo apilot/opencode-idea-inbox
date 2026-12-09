@@ -17,25 +17,22 @@ function resolve(candidates: (string | undefined)[]): string {
   return process.cwd()
 }
 
-/** Переводит идеи привязанной сессии: idle → done, deleted → обратно в pending. */
-function settle(worktree: string, sessionID: string, kind: "idle" | "deleted"): void {
-  const mine = store.forSession(worktree, sessionID)
-  if (mine.length === 0) return
-
-  for (const idea of mine) {
-    if (kind === "idle") {
-      if (idea.status !== "in_progress") continue
-      store.update(worktree, idea.id, { status: "done" })
-      continue
-    }
-    store.update(worktree, idea.id, { status: "pending", sessionID: null })
+/**
+ * Переводит идеи привязанной сессии: succeeded → done, deleted → обратно
+ * в pending. Оба события трогают только идеи in_progress — done и
+ * documented уже история, удаление сессии их не откатывает.
+ */
+function settle(worktree: string, sessionID: string, kind: "succeeded" | "deleted"): void {
+  const running = store.forSession(worktree, sessionID).filter((idea) => idea.status === "in_progress")
+  for (const idea of running) {
+    store.update(worktree, idea.id, kind === "succeeded" ? { status: "done" } : { status: "pending", sessionID: null })
   }
 }
 
 /**
  * Достаёт sessionID из data события V2. Форма не гарантирована рантаймом:
- * session.idle несёт {sessionID}, у session.deleted поле может лежать
- * в info.id (как в V1) — поддерживаем оба варианта.
+ * session.execution.succeeded несёт {sessionID}, у session.deleted поле
+ * может лежать в info.id (как в V1) — поддерживаем оба варианта.
  */
 function sessionIDOf(data: unknown): string | undefined {
   if (typeof data !== "object" || data === null) return undefined
@@ -61,34 +58,45 @@ export default Plugin.define({
   async setup(ctx) {
     const root = () => resolve([ctx.location.directory])
 
+    // Автоматически закрываются только фоновые миссии (idea_start,
+    // /ideas start): их сессии живут в этом реестре, в памяти процесса.
+    // Интерактивные (пикер, /ideas run) принимаются явно — /ideas done.
+    const background = new Set<string>()
+
     const tools = await ctx.tool.transform((editor) => {
-      for (const tool of create(root, ctx)) editor.add(tool)
+      for (const tool of create(root, ctx, background)) editor.add(tool)
     })
 
-    // Нативные слэш-команды /idea и /ideas — замена v1-markdown из commands/.
+    // Нативные слэш-команды /idea и /ideas — замена markdown-команд из v1.
     const commands = await ctx.command.transform((editor) => {
-      for (const command of createCommands(root, ctx)) editor.add(command)
+      for (const command of createCommands(root, ctx, background)) editor.add(command)
     })
 
-    // Шина событий: idle отмечает работу ideas выполненной, deleted
-    // возвращает их в очередь. AbortSignal из cleanup останавливает цикл.
+    // Шина событий: succeeded закрывает фоновые миссии, deleted возвращает
+    // в очередь идеи in_progress удалённой сессии. AbortSignal из cleanup
+    // останавливает цикл.
     const controller = new AbortController()
     const pump = (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         // Стор может быть временно недоступен (конкурентная запись → BUSY
         // после таймаута): событие не должно ронять цикл — статус доедет
-        // следующим событием или ручным idea_update.
+        // следующим событием или явным /ideas done <id>.
         try {
-          // opencode 2.1.4 завершает ответ событием session.execution.succeeded;
-          // session.idle оставлен для совместимости с более новыми сборками.
-          if (event.type === "session.idle" || event.type === "session.execution.succeeded") {
+          // opencode 2.5.0 завершает ход событием session.execution.succeeded
+          // (session.idle не публикуется). delete() заодно проверяет членство:
+          // сессию не из реестра (интерактивную) насос не трогает, а закрытую
+          // миссию забывает — дальше эта сессия работает как обычная.
+          if (event.type === "session.execution.succeeded") {
             const sessionID = sessionIDOf(event.data)
-            if (sessionID !== undefined) settle(root(), sessionID, "idle")
+            if (sessionID !== undefined && background.delete(sessionID)) settle(root(), sessionID, "succeeded")
             continue
           }
           if (event.type === "session.deleted") {
             const deletedID = sessionIDOf(event.data)
-            if (deletedID !== undefined) settle(root(), deletedID, "deleted")
+            if (deletedID !== undefined) {
+              background.delete(deletedID)
+              settle(root(), deletedID, "deleted")
+            }
           }
         } catch {
           // транзиентная ошибка стора — молча пропускаем

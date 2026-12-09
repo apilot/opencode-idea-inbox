@@ -3,9 +3,19 @@ import type { Plugin } from "@opencode/plugin/tui"
 import * as store from "../store.js"
 import { glyph, trim, type Idea } from "../types.js"
 import { BUILD, create as createDiag } from "./diag.js"
+import { Preview } from "./preview.js"
 
 const LIMIT = 60
 const POLL_MS = 2000
+
+/** Идея для превью или undefined: служебный пункт, неизвестный id, недоступный стор. */
+function findIdea(worktree: string, id: string): Idea | undefined {
+  try {
+    return store.find(worktree, id)
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Команды TUI idea-inbox (V2).
@@ -40,6 +50,9 @@ export function register(
   let stamp: string | undefined
   // Счётчик живости тиков: раз в 30 пишем строку в diag.log.
   let ticks = 0
+  // Страж живости: cleanup гасит отложенный возврат из превью — поздний
+  // микротаск не должен трогать уже разобранный ctx.
+  let alive = true
 
   // Сигнатура НЕ зависит от статусов (см. шапку) — только id и текст.
   const signature = (list: Idea[]): string => list.map((idea) => `${idea.id}:${idea.text}`).join("|")
@@ -82,9 +95,7 @@ export function register(
       idea.text,
       `>>>`,
       ``,
-      `First call the idea_update tool with id=${idea.id} and status=in_progress to mark the idea as in progress in the backlog.`,
-      "Then delegate the work to a suitable subagent (task tool), using any skills you need. If it is simpler to do directly — do it yourself.",
-      `When finished, call the idea_update tool with id=${idea.id} and status=done to mark the idea completed.`,
+      "Delegate the work to a suitable subagent (task tool), using any skills you need. If it is simpler to do directly — do it yourself.",
     ].join("\n")
 
   const toast = (message: string, variant: "info" | "error"): void => {
@@ -102,7 +113,7 @@ export function register(
         return
       }
     } catch {
-      // стор недоступен — не блокируем: миссия сама несёт idea_update-протокол
+      // стор недоступен — не блокируем отправку: статус попробует поставить обработчик ниже
     }
     const route = ctx.ui.router.current()
     const sessionID = route.type === "session" ? route.sessionID : undefined
@@ -114,13 +125,13 @@ export function register(
       .prompt({ sessionID, text: mission(idea) })
       .then(() => {
         // Статус не полагаемся на агента: dispatch = работа начата.
-        // idle-сеттл перенесёт in_progress → done без участия модели.
+        // Приёмка явная — /ideas done: интерактивную сессию насос не закрывает.
         try {
           if (worktree !== undefined) {
             store.update(worktree, idea.id, { status: "in_progress", sessionID })
           }
         } catch {
-          // стор недоступен — миссия сама несёт idea_update-протокол
+          // стор недоступен — идея останется ○ до /ideas done <id>
         }
         diag.log("cmd.take", { id: idea.id })
         toast(`▶ ${idea.id} — dispatched to the main window`, "info")
@@ -155,8 +166,44 @@ export function register(
     }
   }
 
-  /** Выбор pending-идеи из диалога и запуск в текущую сессию. */
-  const open = async (): Promise<void> => {
+  /**
+   * Space-action пикеров: превью подсвеченной идеи в широком диалоге.
+   * Служебные пункты (не id идеи) и идея, которой уже нет в сторе, ничего не
+   * делают. У хоста один слот на диалог: show() заменяет пикер, и его промис
+   * резолвится undefined — это не отмена. Назад в пикер возвращает только
+   * space/esc в превью (reopen — микротаском после clear). Закрытие хостом —
+   * клик по фону, ctrl+c, замена другим диалогом — просто закрывает, наш код
+   * оно не задевает: onClose в show не передаётся.
+   */
+  const previewAction = (worktree: string | undefined, reopen: (id: string) => void) => ({
+    bind: "space",
+    title: "Preview",
+    selection: "required" as const,
+    onTrigger: (value: string) => {
+      // Без корня (нет сессии/проекта) превью читать неоткуда.
+      if (worktree === undefined || worktree === "" || worktree === "/") return
+      const idea = findIdea(worktree, value)
+      if (idea === undefined) return
+      ctx.ui.dialog.show(() => (
+        <Preview
+          ctx={ctx}
+          idea={idea}
+          reopen={() => {
+            if (alive) reopen(idea.id)
+          }}
+        />
+      ))
+      // Размер — сразу после show: каждый show/select сбрасывает его на medium.
+      ctx.ui.dialog.set({ size: "xlarge", centered: true })
+    },
+  })
+
+  /**
+   * Пикер бэклога (leader+i): выбор pending-идеи и запуск в текущую сессию.
+   * current — идея, на которую вернуть курсор, когда пикер переоткрывается
+   * после превью.
+   */
+  const open = async (current?: string): Promise<void> => {
     const active = ideas()
     if (active.length === 0) {
       toast("Backlog is empty — press leader+z to capture one", "info")
@@ -200,6 +247,8 @@ export function register(
           description: "Delete all visible ideas (the documented archive is kept)",
         },
       ],
+      current,
+      actions: [previewAction(root(), (id) => void open(id))],
     })
     if (selected === undefined) return
     if (selected === "__remove__") {
@@ -226,9 +275,9 @@ export function register(
    * Мульти-выбор удаления: ☑ прямо в пункте, счётчик в заголовке — состояние
    * видно всегда (R7). Опции DialogSelect статичны, поэтому каждое
    * переключение переоткрывает диалог: fresh-список из стора + current
-   * держит курсор на идее. Enter/space — переключить, ctrl+d — один
-   * confirm и removeMany одним махом (фидбек: «выбрать несколько за раз
-   * и удалить одним махом»).
+   * держит курсор на идее. Enter — переключить, space — превью идеи
+   * (marked живёт в том же наборе), ctrl+d — один confirm и removeMany одним
+   * махом (фидбек: «выбрать несколько за раз и удалить одним махом»).
    */
   const openMultiDelete = (worktree: string, marked: Set<string>, lastId?: string): void => {
     let fresh: Idea[]
@@ -259,6 +308,7 @@ export function register(
           },
         ],
         current: lastId,
+        actions: [previewAction(worktree, (id) => openMultiDelete(worktree, marked, id))],
       })
       .then((picked) => {
         // Enter закрывает диалог с выбранным id: идея — переключение,
@@ -432,6 +482,7 @@ export function register(
 
   return () => {
     diag.log("cmd.unregister", {})
+    alive = false
     offLayer()
     clearInterval(timer)
   }
