@@ -23,7 +23,7 @@ function color(status: IdeaStatus, theme: Plugin.Context["theme"]): RGBA {
 }
 
 /**
- * Сайдбар: живой список активых идей в слоте sidebar.content.
+ * Сайдбар: живой список активных идей в слоте sidebar.content.
  * SQLite в WAL-режиме читается напрямую; обновление — короткий poll
  * (ловит записи агента из любой сессии) + событие session.idle.
  *
