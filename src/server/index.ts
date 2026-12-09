@@ -37,21 +37,22 @@ function settle(worktree: string, sessionID: string, target: "done" | "pending")
   }
 }
 
+/** Строковое поле payload события, если оно есть и это строка (форма не гарантирована рантаймом). */
+function stringField(data: unknown, field: string): string | undefined {
+  const value = typeof data === "object" && data !== null ? (data as Record<string, unknown>)[field] : undefined
+  return typeof value === "string" ? value : undefined
+}
+
 /**
  * Достаёт sessionID из data события V2. Форма не гарантирована рантаймом:
  * session.execution.succeeded несёт {sessionID}, у session.deleted поле
  * может лежать в info.id (как в V1) — поддерживаем оба варианта.
  */
 function sessionIDOf(data: unknown): string | undefined {
-  if (typeof data !== "object" || data === null) return undefined
-  const record = data as Record<string, unknown>
-  if (typeof record.sessionID === "string") return record.sessionID
-  const info = record.info
-  if (typeof info === "object" && info !== null) {
-    const id = (info as Record<string, unknown>).id
-    if (typeof id === "string") return id
-  }
-  return undefined
+  const direct = stringField(data, "sessionID")
+  if (direct !== undefined) return direct
+  const info = typeof data === "object" && data !== null ? (data as Record<string, unknown>).info : undefined
+  return stringField(info, "id")
 }
 
 /**
@@ -112,11 +113,15 @@ async function settleMission(event: BusEvent, pump: Pump): Promise<void> {
     settle(pump.root(), sessionID, "pending")
     return
   }
-  // Терминальное событие хода: своя сессия больше не бежит.
-  running.delete(sessionID)
   if (event.type === "session.execution.succeeded") {
+    running.delete(sessionID)
     await succeedMission(sessionID, pump)
   } else if (event.type === "session.execution.interrupted" || event.type === "session.execution.failed") {
+    // interrupted с причиной superseded — не исход миссии: ход в той же
+    // сессии заменён новым и работа продолжается. Идея, реестр и бегущая
+    // сессия остаются как были — итог придёт с концом нового хода.
+    if (event.type === "session.execution.interrupted" && stringField(event.data, "reason") === "superseded") return
+    running.delete(sessionID)
     // Ход миссии оборвался без результата — идея назад в pending тем же
     // путём, что при удалении сессии. Интерактивные не трогаем: прерывание
     // там рядовое, приёмка остаётся явной (/ideas done).

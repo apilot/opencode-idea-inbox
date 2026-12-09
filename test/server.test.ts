@@ -453,6 +453,25 @@ describe("session.execution.interrupted / failed", () => {
     },
   )
 
+  test("interrupted с причиной superseded: ход заменён новым — идея остаётся in_progress, поздний succeeded закрывает", async () => {
+    // Arrange
+    const worktree = await root()
+    const h = await harness(worktree)
+    const idea = store.add(worktree, "ход миссии заменили новым")
+    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+
+    // Act — старый ход вытеснен, работа миссии продолжается
+    h.bus.push({ type: "session.execution.interrupted", data: { sessionID: SESSION, reason: "superseded" } })
+    await flush()
+
+    // Assert — не исход миссии: идея и реестр на месте
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+
+    // Новый ход дошёл до конца
+    await succeeded(h)
+    expect(store.find(worktree, idea.id)?.status).toBe("done")
+  })
+
   test.each(["session.execution.interrupted", "session.execution.failed"] as const)(
     "%s: сессия миссии забывается — поздний succeeded возвращённую идею не закрывает",
     async (type) => {
