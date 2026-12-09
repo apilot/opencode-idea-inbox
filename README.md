@@ -184,8 +184,9 @@ The plugin registers four tools your agents can call:
 
 Agents no longer do bookkeeping: mission prompts don't ask the model to change
 statuses — `in_progress` and `done` are set by the plugin (see the lifecycle
-below). A call to `idea_update` with a `status` argument is rejected by the
-input schema, so drop it from your own prompts and skills.
+below). A call to `idea_update` with a `status` argument is rejected — the tool
+answers with an error and leaves the idea untouched — so drop it from your own
+prompts and skills.
 
 ### Status lifecycle
 
