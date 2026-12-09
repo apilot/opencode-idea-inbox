@@ -460,6 +460,20 @@ describe("argument guard", () => {
     untouched()
   })
 
+  test("a key inherited from the prototype does not count as present", async () => {
+    // Arrange — свои ключи объекта ниже перебираются (Object.keys / Object.entries),
+    // а `in` смотрит и прототип: унаследованный «text» раньше считался переданным
+    const { tools, untouched } = await rig()
+
+    // Act
+    const out = await refused(tools, "idea_add", Object.create({ text: "унаследованный" }))
+
+    // Assert
+    expect(out).toContain("требует ключ text")
+
+    untouched()
+  })
+
   test("non-string values are refused instead of reaching the store", async () => {
     const { tools, untouched } = await rig()
     const calls: [string, unknown][] = [

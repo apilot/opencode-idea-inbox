@@ -40,7 +40,9 @@ export function parseArgs<const R extends readonly string[], const O extends rea
   if (extra.length > 0) {
     return fail(`${tool} принимает только ${allowed.join(", ")}, лишние ключи: ${extra.join(", ")}.`)
   }
-  const missing = fields.required.filter((key) => !(key in raw))
+  // hasOwn, а не `in`: остальной обход идёт по своим свойствам (Object.keys /
+  // Object.entries), унаследованный ключ не должен считаться переданным.
+  const missing = fields.required.filter((key) => !Object.hasOwn(raw, key))
   if (missing.length > 0) {
     return fail(`${tool} требует ${missing.length === 1 ? "ключ" : "ключи"} ${missing.join(", ")}.`)
   }
