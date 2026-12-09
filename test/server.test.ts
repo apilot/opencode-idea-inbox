@@ -293,26 +293,6 @@ describe("session.execution.succeeded", () => {
     expect(store.find(worktree, pending.id)?.status).toBe("pending")
   })
 
-  test("failed и interrupted оставляют идею in_progress, поздний succeeded закрывает", async () => {
-    // Arrange
-    const worktree = await root()
-    const h = await harness(worktree)
-    const idea = store.add(worktree, "миссия со сбоем")
-    await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
-
-    // Act — сбой и прерывание хода: реестр не потрачен, идея остаётся ◐
-    h.bus.push({ type: "session.execution.failed", data: { sessionID: SESSION, error: "boom" } })
-    await flush()
-    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
-    h.bus.push({ type: "session.execution.interrupted", data: { sessionID: SESSION, reason: "user" } })
-    await flush()
-    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
-
-    // Повторный ход доехал до конца
-    await succeeded(h)
-    expect(store.find(worktree, idea.id)?.status).toBe("done")
-  })
-
   test("закрыв сессию, насос забывает её: повторный succeeded ничего не закрывает", async () => {
     // Arrange — миссия закрыта, а в ту же сессию позже взяли идею уже интерактивно
     const worktree = await root()
@@ -330,6 +310,76 @@ describe("session.execution.succeeded", () => {
     // Assert — сессия больше не фоновая миссия
     expect(store.find(worktree, later.id)?.status).toBe("in_progress")
   })
+})
+
+describe("session.execution.interrupted / failed", () => {
+  /** Прерванный или упавший ход сессии миссии (payload по schema события). */
+  const stopped = async (
+    h: Harness,
+    type: "session.execution.interrupted" | "session.execution.failed",
+    sessionID = SESSION,
+  ): Promise<void> => {
+    const data =
+      type === "session.execution.failed"
+        ? { sessionID, error: { type: "unknown", message: "boom" } }
+        : { sessionID, reason: "user" }
+    h.bus.push({ type, data })
+    await flush()
+  }
+
+  test.each(["session.execution.interrupted", "session.execution.failed"] as const)(
+    "%s: идеи фоновой миссии назад в pending тем же путём, что session.deleted",
+    async (type) => {
+      // Arrange
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "миссия со сбоем")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+
+      // Act — ход не доехал до конца
+      await stopped(h, type)
+
+      // Assert — как при удалении сессии: идея в очереди, привязка снята
+      const stored = store.find(worktree, idea.id)
+      expect(stored?.status).toBe("pending")
+      expect(stored?.sessionID).toBeNull()
+    },
+  )
+
+  test.each(["session.execution.interrupted", "session.execution.failed"] as const)(
+    "%s: сессия миссии забывается — поздний succeeded возвращённую идею не закрывает",
+    async (type) => {
+      // Arrange
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "миссия со сбоем")
+      await tool(h, "idea_start").execute({ id: idea.id }, toolCtx)
+      await stopped(h, type)
+
+      // Act — сессия после сбоя дошла до конца уже без миссии
+      await succeeded(h)
+
+      // Assert
+      expect(store.find(worktree, idea.id)?.status).toBe("pending")
+    },
+  )
+
+  test.each(["session.execution.interrupted", "session.execution.failed"] as const)(
+    "%s: интерактивную сессию не трогает",
+    async (type) => {
+      // Arrange — идею взяли вручную; прерывание интерактивной сессии — обычное действие
+      const worktree = await root()
+      const h = await harness(worktree)
+      const idea = store.add(worktree, "взята вручную")
+      store.update(worktree, idea.id, { status: "in_progress", sessionID: "ses_main" })
+
+      // Act
+      await stopped(h, type, "ses_main")
+
+      // Assert — приёмка остаётся явной (/ideas done)
+      expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    },
+  )
 })
 
 describe("session.deleted", () => {

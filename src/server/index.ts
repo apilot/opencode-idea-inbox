@@ -10,17 +10,23 @@ import { create } from "./tools.js"
  * которую цикл всё равно отбрасывает. Сторож-тест сверяет список с ветками
  * цикла в этом файле.
  */
-export const EVENT_TYPES = ["session.execution.succeeded", "session.deleted"] as const
+export const EVENT_TYPES = [
+  "session.execution.succeeded",
+  "session.execution.interrupted",
+  "session.execution.failed",
+  "session.deleted",
+] as const
 
 /**
- * Переводит идеи привязанной сессии: succeeded → done, deleted → обратно
- * в pending. Оба события трогают только идеи in_progress — done и
- * documented уже история, удаление сессии их не откатывает.
+ * Переводит идеи привязанной сессии: done — миссия выполнена, pending —
+ * финал без результата (сессия прервана, упала или удалена), привязка
+ * снимается. Трогает только идеи in_progress — done и documented уже
+ * история.
  */
-function settle(worktree: string, sessionID: string, kind: "succeeded" | "deleted"): void {
+function settle(worktree: string, sessionID: string, target: "done" | "pending"): void {
   const running = store.forSession(worktree, sessionID).filter((idea) => idea.status === "in_progress")
   for (const idea of running) {
-    store.update(worktree, idea.id, kind === "succeeded" ? { status: "done" } : { status: "pending", sessionID: null })
+    store.update(worktree, idea.id, target === "done" ? { status: target } : { status: target, sessionID: null })
   }
 }
 
@@ -67,9 +73,9 @@ export default Plugin.define({
       for (const command of createCommands(root, ctx, background)) editor.add(command)
     })
 
-    // Шина событий: succeeded закрывает фоновые миссии, deleted возвращает
-    // в очередь идеи in_progress удалённой сессии. AbortSignal из cleanup
-    // останавливает цикл.
+    // Шина событий: succeeded закрывает фоновые миссии; interrupted, failed
+    // и deleted возвращают идеи in_progress в очередь. AbortSignal из
+    // cleanup останавливает цикл.
     const controller = new AbortController()
     const pump = (async () => {
       for await (const event of ctx.event.subscribe({ types: [...EVENT_TYPES], signal: controller.signal })) {
@@ -77,21 +83,24 @@ export default Plugin.define({
         // после таймаута): событие не должно ронять цикл — статус доедет
         // следующим событием или явным /ideas done <id>.
         try {
+          const sessionID = sessionIDOf(event.data)
+          if (sessionID === undefined) continue
           // opencode 2.5.0 завершает ход событием session.execution.succeeded
           // (session.idle не публикуется). delete() заодно проверяет членство:
           // сессию не из реестра (интерактивную) насос не трогает, а закрытую
           // миссию забывает — дальше эта сессия работает как обычная.
           if (event.type === "session.execution.succeeded") {
-            const sessionID = sessionIDOf(event.data)
-            if (sessionID !== undefined && background.delete(sessionID)) settle(root(), sessionID, "succeeded")
-            continue
-          }
-          if (event.type === "session.deleted") {
-            const deletedID = sessionIDOf(event.data)
-            if (deletedID !== undefined) {
-              background.delete(deletedID)
-              settle(root(), deletedID, "deleted")
-            }
+            if (background.delete(sessionID)) settle(root(), sessionID, "done")
+          } else if (event.type === "session.execution.interrupted" || event.type === "session.execution.failed") {
+            // Ход миссии оборвался без результата: идея назад в pending тем же
+            // путём, что при удалении сессии. Интерактивные не трогаем —
+            // прерывание там рядовое, приёмка остаётся явной (/ideas done).
+            if (background.delete(sessionID)) settle(root(), sessionID, "pending")
+          } else if (event.type === "session.deleted") {
+            // Сессии больше нет: идеи in_progress возвращаем в очередь независимо
+            // от того, была ли она миссией.
+            background.delete(sessionID)
+            settle(root(), sessionID, "pending")
           }
         } catch {
           // транзиентная ошибка стора — молча пропускаем
