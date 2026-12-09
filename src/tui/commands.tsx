@@ -3,9 +3,19 @@ import type { Plugin } from "@opencode/plugin/tui"
 import * as store from "../store.js"
 import { glyph, trim, type Idea } from "../types.js"
 import { BUILD, create as createDiag } from "./diag.js"
+import { Preview } from "./preview.js"
 
 const LIMIT = 60
 const POLL_MS = 2000
+
+/** Идея для превью или undefined: служебный пункт, неизвестный id, недоступный стор. */
+function findIdea(worktree: string, id: string): Idea | undefined {
+  try {
+    return store.find(worktree, id)
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Команды TUI idea-inbox (V2).
@@ -155,8 +165,35 @@ export function register(
     }
   }
 
-  /** Выбор pending-идеи из диалога и запуск в текущую сессию. */
-  const open = async (): Promise<void> => {
+  /**
+   * Space-action пикеров: превью подсвеченной идеи в широком диалоге.
+   * Служебные пункты (не id идеи) и идея, которой уже нет в сторе, ничего не
+   * делают. У хоста один слот на диалог: show() заменяет пикер, и его промис
+   * резолвится undefined — это не отмена. Вернуться в пикер можно только по
+   * onClose превью, и не синхронно: хост зовёт onClose, пока элемент ещё в
+   * слоте, и синхронный select он затирает — переоткрытие уходит в микротаске.
+   */
+  const previewAction = (worktree: string | undefined, reopen: (id: string) => void) => ({
+    bind: "<space>",
+    title: "Preview",
+    selection: "required" as const,
+    onTrigger: (value: string) => {
+      // Без корня (нет сессии/проекта) превью читать неоткуда.
+      if (worktree === undefined || worktree === "" || worktree === "/") return
+      const idea = findIdea(worktree, value)
+      if (idea === undefined) return
+      ctx.ui.dialog.show(() => <Preview ctx={ctx} idea={idea} />, () => queueMicrotask(() => reopen(idea.id)))
+      // Размер — сразу после show: каждый show/select сбрасывает его на medium.
+      ctx.ui.dialog.set({ size: "xlarge", centered: true })
+    },
+  })
+
+  /**
+   * Пикер бэклога (leader+i): выбор pending-идеи и запуск в текущую сессию.
+   * current — идея, на которую вернуть курсор, когда пикер переоткрывается
+   * после превью.
+   */
+  const open = async (current?: string): Promise<void> => {
     const active = ideas()
     if (active.length === 0) {
       toast("Backlog is empty — press leader+z to capture one", "info")
@@ -200,6 +237,8 @@ export function register(
           description: "Delete all visible ideas (the documented archive is kept)",
         },
       ],
+      current,
+      actions: [previewAction(root(), (id) => void open(id))],
     })
     if (selected === undefined) return
     if (selected === "__remove__") {
@@ -226,9 +265,9 @@ export function register(
    * Мульти-выбор удаления: ☑ прямо в пункте, счётчик в заголовке — состояние
    * видно всегда (R7). Опции DialogSelect статичны, поэтому каждое
    * переключение переоткрывает диалог: fresh-список из стора + current
-   * держит курсор на идее. Enter/space — переключить, ctrl+d — один
-   * confirm и removeMany одним махом (фидбек: «выбрать несколько за раз
-   * и удалить одним махом»).
+   * держит курсор на идее. Enter — переключить, space — превью идеи
+   * (marked живёт в том же наборе), ctrl+d — один confirm и removeMany одним
+   * махом (фидбек: «выбрать несколько за раз и удалить одним махом»).
    */
   const openMultiDelete = (worktree: string, marked: Set<string>, lastId?: string): void => {
     let fresh: Idea[]
@@ -259,6 +298,7 @@ export function register(
           },
         ],
         current: lastId,
+        actions: [previewAction(worktree, (id) => openMultiDelete(worktree, marked, id))],
       })
       .then((picked) => {
         // Enter закрывает диалог с выбранным id: идея — переключение,

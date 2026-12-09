@@ -56,7 +56,13 @@ function stubTui(opts: { promptFails?: boolean } = {}) {
   const prompts: { sessionID: string; text: string }[] = []
   const toasts: { message: string; variant: string }[] = []
   const slots: { append: string }[] = []
-  const dialogs = { prompt: [] as unknown[], select: [] as unknown[], confirm: [] as unknown[] }
+  const dialogs = {
+    prompt: [] as unknown[],
+    select: [] as unknown[],
+    confirm: [] as unknown[],
+    show: [] as { render: () => unknown; onClose?: () => void }[],
+    set: [] as unknown[],
+  }
   // Управляемые ответы диалогов и текущий роут — выставляются в тестах.
   // selectQueue — цепочка ответов (меню → выбор-удаление → …); пустая
   // очередь — одиночный answers.select, как раньше.
@@ -66,6 +72,27 @@ function stubTui(opts: { promptFails?: boolean } = {}) {
     selectQueue: [] as (string | undefined)[],
     confirm: false,
     route: { type: "session", sessionID: "ses_main" } as { type: string; sessionID?: string },
+  }
+
+  // Слот диалога как у хоста (v2.5.0): один элемент, show()/select() его
+  // заменяют. onClose вызывается синхронно, ПОКА элемент ещё в слоте:
+  // синхронный select внутри onClose хост рекурсирует/затирает — стаб бросает.
+  const dialogSlot: { onClose?: () => void }[] = []
+  let closing = false
+  const replaceDialog = (item: { onClose?: () => void }): void => {
+    if (closing) throw new Error("select/show synchronously inside dialog onClose")
+    for (const current of dialogSlot) current.onClose?.()
+    dialogSlot.splice(0, dialogSlot.length, item)
+  }
+  const closeDialog = (): void => {
+    const current = dialogSlot.pop()
+    if (current?.onClose === undefined) return
+    closing = true
+    try {
+      current.onClose()
+    } finally {
+      closing = false
+    }
   }
 
   const ctx = {
@@ -93,14 +120,22 @@ function stubTui(opts: { promptFails?: boolean } = {}) {
         },
         select: async (args: unknown) => {
           dialogs.select.push(args)
+          replaceDialog({})
           return answers.selectQueue.length > 0 ? answers.selectQueue.shift() : answers.select
         },
         confirm: async (args: unknown) => {
           dialogs.confirm.push(args)
           return answers.confirm
         },
-        // footer-action закрывает пикер перед открытием меню — стаб-нооперация
-        clear: () => {},
+        show: (render: () => unknown, onClose?: () => void) => {
+          dialogs.show.push({ render, onClose })
+          replaceDialog({ onClose })
+        },
+        set: (options: unknown) => {
+          dialogs.set.push(options)
+        },
+        // clear() хоста зовёт onClose текущего элемента (space/esc/ctrl+c/клик по фону)
+        clear: closeDialog,
       },
       router: { current: () => answers.route },
     },
@@ -635,6 +670,128 @@ describe("мульти-выбор удаления (idea-inbox.remove)", () => {
     expect(stub.dialogs.select).toHaveLength(3)
     const returned = stub.dialogs.select[2] as { options: { value: string; title: string }[] }
     expect(returned.options.find((option) => option.value === idea.id)?.title.startsWith("☑")).toBeTrue()
+
+    off()
+  })
+})
+
+/** Space-action пикера — по нему открывается превью подсвеченной идеи. */
+const spaceAction = (args: unknown): unknown =>
+  (args as { actions?: { bind: string }[] }).actions?.find((candidate) => candidate.bind === "<space>")
+
+describe("space-превью идеи (оба пикера)", () => {
+  test("в обоих пикерах есть action «Preview» с bind <space>", async () => {
+    // Arrange — pending-идея, чтобы пикер бэклога открылся
+    const dir = await root()
+    store.add(dir, "идея")
+    const stub = stubTui()
+    stub.answers.selectQueue = ["__remove__", undefined]
+    const off = register(stub.ctx, () => dir)
+
+    // Act — пикер бэклога, затем «Delete ideas…»
+    byId(layer(stub), "idea-inbox.open").run()
+    await settle()
+    expect(stub.dialogs.select).toHaveLength(2)
+
+    // Assert
+    for (const args of stub.dialogs.select) {
+      expect(spaceAction(args)).toMatchObject({ bind: "<space>", title: "Preview", selection: "required" })
+    }
+
+    off()
+  })
+
+  test("space на идее: ровно один show + xlarge по центру, пикер не переоткрывается; служебные значения ничего не делают", async () => {
+    // Arrange — undefined: промис пикера резолвится undefined, когда превью заменяет его
+    const dir = await root()
+    const idea = store.add(dir, "идея для превью")
+    const stub = stubTui()
+    stub.answers.select = undefined
+    const off = register(stub.ctx, () => dir)
+
+    byId(layer(stub), "idea-inbox.open").run()
+    await settle()
+    const action = spaceAction(stub.dialogs.select[0]) as { onTrigger: (value: string) => void }
+
+    // Act — превью подсвеченной идеи
+    action.onTrigger(idea.id)
+    await settle()
+
+    // Assert
+    expect(stub.dialogs.show).toHaveLength(1)
+    expect(stub.dialogs.set).toEqual([{ size: "xlarge", centered: true }])
+    expect(stub.dialogs.select).toHaveLength(1)
+
+    // Служебные пункты пикера и неизвестный id — не идеи: ничего не происходит
+    for (const value of ["__remove__", "__done__", "__clearall__", "idea-missing"]) action.onTrigger(value)
+    await settle()
+    expect(stub.dialogs.show).toHaveLength(1)
+    expect(stub.dialogs.set).toHaveLength(1)
+    expect(stub.dialogs.select).toHaveLength(1)
+    expect(stub.toasts).toHaveLength(0)
+
+    off()
+  })
+
+  test("закрытие превью хостом возвращает в тот же пикер с курсором на той же идее", async () => {
+    // Arrange
+    const dir = await root()
+    const idea = store.add(dir, "идея для превью")
+    const stub = stubTui()
+    stub.answers.select = undefined
+    const off = register(stub.ctx, () => dir)
+
+    byId(layer(stub), "idea-inbox.open").run()
+    await settle()
+    ;(spaceAction(stub.dialogs.select[0]) as { onTrigger: (value: string) => void }).onTrigger(idea.id)
+    await settle()
+    const preview = stub.dialogs.show[0]
+    expect(preview?.onClose).toBeFunction()
+
+    // Act — хост закрыл превью (Esc/ctrl+c/клик по фону): clear() зовёт
+    // onClose синхронно, пока элемент ещё в слоте
+    stub.ctx.ui.dialog.clear()
+    expect(stub.dialogs.select).toHaveLength(1)
+    await settle()
+
+    // Assert — пикер переоткрыт ровно один раз, курсор на превьюированной идее
+    expect(stub.dialogs.select).toHaveLength(2)
+    expect((stub.dialogs.select[1] as { current?: string }).current).toBe(idea.id)
+    expect(stub.dialogs.show).toHaveLength(1)
+
+    off()
+  })
+
+  test("в режиме удаления превью сохраняет marked и возвращает курсор на ту же идею", async () => {
+    // Arrange — одна идея отмечена, превью открыто на соседней
+    const dir = await root()
+    const markedIdea = store.add(dir, "отмеченная")
+    const neighbour = store.add(dir, "соседняя")
+    const stub = stubTui()
+    stub.answers.selectQueue = [markedIdea.id, undefined]
+    const off = register(stub.ctx, () => dir)
+
+    byId(layer(stub), "idea-inbox.remove").run()
+    await settle()
+    expect(stub.dialogs.select).toHaveLength(2)
+    const action = spaceAction(stub.dialogs.select[1]) as { onTrigger: (value: string) => void }
+
+    // Act — закрытие превью хостом: тот же пикер, тот же набор marked
+    action.onTrigger(neighbour.id)
+    expect(stub.dialogs.select).toHaveLength(2)
+    stub.ctx.ui.dialog.clear()
+    await settle()
+
+    // Assert — тот же набор marked, курсор на превьюированной идее
+    expect(stub.dialogs.select).toHaveLength(3)
+    const returned = stub.dialogs.select[2] as {
+      title: string
+      current?: string
+      options: { value: string; title: string }[]
+    }
+    expect(returned.title).toBe("Delete ideas — marked: 1")
+    expect(returned.current).toBe(neighbour.id)
+    expect(returned.options.find((option) => option.value === markedIdea.id)?.title.startsWith("☑")).toBeTrue()
 
     off()
   })
