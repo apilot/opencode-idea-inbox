@@ -1,0 +1,9 @@
+# Dependabot version updates for the GitHub Actions used in .github/workflows:
+# a weekly check that opens one pull request per outdated action.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
