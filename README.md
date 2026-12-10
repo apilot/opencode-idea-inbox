@@ -156,6 +156,10 @@ your `cli.json` if the defaults clash. The `idea-inbox.clear` command
 item of the removal menu; move your rebind to `idea-inbox.remove` if you had
 one.
 
+Since 0.9.0, backlog actions (`<leader>i`, `<leader>z`, removal) wait for the
+project root: until the host resolves it, they show a toast — `project root
+is not resolved yet — try again in a moment` — and touch nothing.
+
 ### Slash commands
 
 | Command | Effect |
@@ -187,6 +191,10 @@ statuses — `in_progress` and `done` are set by the plugin (see the lifecycle
 below). A call to `idea_update` with a `status` argument is rejected — the tool
 answers with an error and leaves the idea untouched — so drop it from your own
 prompts and skills.
+
+Since 0.8.0 the plugin also validates tool arguments strictly: the host itself
+does not check tool input against the schema, so a malformed call gets a clear
+error from the plugin and never reaches the store.
 
 ### Status lifecycle
 
@@ -221,8 +229,12 @@ round-trip, so there's no reply in the chat. Check the glyph in the sidebar
 (it refreshes every ~2 seconds) or run `/ideas`.
 
 **The sidebar is empty even though I have ideas.**
-The panel refreshes every ~2 seconds and never force-opens itself — toggle it
-once with your sidebar keybind.
+The panel refreshes every ~2 seconds and distinguishes its states: until the
+host reports the project root it shows `waiting for the project root…`
+(briefly on a project switch too); when the store cannot be read —
+`list unavailable — retrying`; only otherwise is the backlog genuinely
+empty. If the panel itself is not visible, toggle it once with your sidebar
+keybind — it never force-opens itself.
 
 **Something is off — where can I look for clues?**
 Both parts of the plugin, server and TUI, append what they do to
