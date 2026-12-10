@@ -43,20 +43,28 @@ export function create(ctx: Plugin.Context): Root {
   const ask = (from: string | undefined): void => {
     const wasKnown = answer.state === "known"
     answer = { state: "pending", from }
+    let request: Promise<{ project?: { directory?: string } }>
+    try {
+      request = ctx.client.location.get(from === undefined ? undefined : { location: { directory: from } })
+    } catch (error) {
+      // Синхронный бросок — тот же путь, что и reject: вопрос снят, ключ
+      // резолвит общий резолвер. Знак «корень снова неизвестен» уходит одним
+      // уведомлением — с самим fallback (отложенный знак не нужен: вопрос уже
+      // снят). Бросок дальше — как его увидел вызывающий до фикса.
+      deliver(from, null)
+      throw error
+    }
     // Корень был известен и снова стал неизвестен (сменилась локация):
     // подписчики узнают, не дожидаясь ответа. Состояние уже «ждём» — чтение
     // ключа внутри колбэка новых уведомлений не порождает.
     // Микротаском: смену замечает чтение самого подписчика (тик опроса,
     // событие шины) — он заканчивает свой кадр, и уведомление не заходит
-    // в него же рекурсивно. До вопроса хосту: синхронный бросок
-    // location.get не съест знак.
+    // в него же рекурсивно. После вопроса хосту: sync-throw обработан выше.
     if (wasKnown) queueMicrotask(tell)
-    void ctx.client.location
-      .get(from === undefined ? undefined : { location: { directory: from } })
-      .then(
-        (location) => deliver(from, location.project?.directory ?? null),
-        () => deliver(from, null),
-      )
+    void request.then(
+      (location) => deliver(from, location.project?.directory ?? null),
+      () => deliver(from, null),
+    )
   }
 
   const read = (): string | undefined => {
