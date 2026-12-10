@@ -54,37 +54,20 @@ jobs:
           body: |
             opencode v2 plugin API port. Requires opencode >= 2.4.5.
 
-            What's new in 0.8.0:
+            What's new in 0.9.0:
 
-            - Aligned with the opencode 2.5.1 plugin API (SDK and theme
-              2.5.1). The host floor is unchanged: opencode >= 2.4.5
-            - Tool arguments are validated strictly: the host does not
-              validate tool input against the schema, so a malformed call
-              gets a clear error instead of reaching the store. Tool
-              descriptions are shorter
-            - The store root comes from the host: the TUI asks the
-              location API for the project root (worktree-aware) and falls
-              back to the shared git resolver. The sidebar and the keymap
-              layer update as soon as the host answers
-            - Sidebar: renders on registration instead of waiting for the
-              first poll; shows `waiting for the project root…` until the
-              root is known and `list unavailable — retrying` on a store
-              read error instead of a misleading `empty`; refreshes on
-              session execution events
-            - Late callbacks of the `take` command no longer touch a
-              disposed plugin context
-            - Server: a broken event loop leaves an `srv.error` trace in
-              the diag log; the id mint retries on a primary-key
-              collision; rows that fail the idea schema are traced as
-              `store.row.dropped` (ids only, no idea text); `idea_start`
-              failures are reported under a neutral heading; inherited
-              object keys no longer count as arguments
-            - README (EN/RU) and the community proposal describe mission
-              outcomes as the server handles them: an interrupted or
-              failed background run returns the idea to `pending`;
-              `superseded` is not an outcome; `succeeded` with running
-              child sessions keeps the mission open
-            - CI on every push to master and every pull request,
-              Dependabot for GitHub Actions, a `timeout-minutes` bound on
-              the release job, and a test that keeps `BUILD` equal to the
-              package version
+            - While the project root is not resolved yet, `leader+i`,
+              `leader+z` (capture) and remove now show an explicit toast
+              — `project root is not resolved yet — try again in a
+              moment` — instead of a misleading `Backlog is empty` or a
+              silent drop of typed text
+            - A synchronous throw from the host location query now takes
+              the same fallback path as a rejected promise: the pending
+              root question no longer sticks forever
+            - The diag log survives the location-change window: it
+              remembers the last known project root and records the
+              sidebar and command frame resets (`sb.reset`, `cmd.reset`);
+              a one-time directory creation no longer silently drops log
+              entries after switching projects
+            - A test guard keeps the TUI layer from importing the server
+              layer, catching cross-layer imports before they land
