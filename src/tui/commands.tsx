@@ -69,6 +69,9 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
       // take-команды прежнего проекта уходят из слоя, остаётся статический
       // хвост. Пустая строка — сигнатура пустого набора.
       if (ideas().length > 0) {
+        // Сброс слоя — событие диагностике: diag пишет его по последнему
+        // известному корню, когда root() уже undefined.
+        diag.log("cmd.reset", {})
         stamp = ""
         setState((draft) => {
           draft.ideas = []

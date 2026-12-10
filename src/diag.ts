@@ -15,23 +15,32 @@ export interface Diag {
  * имеет права ронять плагин. Ротация по размеру.
  */
 export function create(root: () => string | undefined): Diag {
+  // Последний известный корень: в окне смены location (root() → undefined)
+  // события этого окна — сброс кадра — пишутся по нему, а не теряются.
+  let lastWorktree: string | undefined
+  const logPath = (worktree: string): string => path.join(worktree, ".opencode", "idea-inbox", "diag.log")
   const file = (): string | undefined => {
     const worktree = root()
-    if (worktree === undefined || worktree === "" || worktree === "/") return undefined
-    return path.join(worktree, ".opencode", "idea-inbox", "diag.log")
+    if (worktree === undefined || worktree === "" || worktree === "/") {
+      return lastWorktree === undefined ? undefined : logPath(lastWorktree)
+    }
+    lastWorktree = worktree
+    return logPath(worktree)
   }
-  // Каталог создаёт и стор (connect → mkdirSync), но cmd.register пишется
-  // ДО первого тика — на свежем worktree каталога ещё нет. Ленивый
-  // одноразовый mkdir: иначе первые строки лога молча терялись бы.
-  let dirReady = false
+  // Каталог создаёт и стор (connect → mkdirSync), но первые строки лога
+  // (cmd.register, сброс при смене location) пишутся до любого обращения
+  // к стору. Ленивый mkdir, но не одноразовый: при переключении проекта
+  // каталог нового корня создаётся первой же записью в него.
+  let ensuredDir: string | undefined
   return {
     log(event, detail) {
       const target = file()
       if (target === undefined) return
       try {
-        if (!dirReady) {
-          fs.mkdirSync(path.dirname(target), { recursive: true })
-          dirReady = true
+        const dir = path.dirname(target)
+        if (ensuredDir !== dir) {
+          fs.mkdirSync(dir, { recursive: true })
+          ensuredDir = dir
         }
         try {
           const size = fs.statSync(target).size
