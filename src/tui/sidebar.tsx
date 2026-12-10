@@ -44,7 +44,8 @@ function color(status: IdeaStatus, theme: Plugin.Context["theme"]): RGBA {
  *
  * Реактивное состояние — ctx.storage.memory (стор хоста): чтения внутри
  * JSX-функций трекаются эффектами того же экземпляра solid, что и рендер.
- * Кадр различает состояния: корень ещё не известен, сбой чтения базы
+ * Кадр различает состояния: корень неизвестен (хост ещё не ответил или
+ * локация сменилась — тогда кадр возвращается в ожидание), сбой чтения базы
  * («list unavailable» — сбой не маскируется под пусто), пусто, список.
  * opts.pollMs переопределяется в тестах.
  */
@@ -67,7 +68,16 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
 
   const refresh = () => {
     const worktree = root()
-    if (worktree === undefined || worktree === "" || worktree === "/") return
+    if (worktree === undefined || worktree === "" || worktree === "/") {
+      // Корень ещё не назван или локация сменилась: кадр не показывает
+      // прежний список — ожидание. Уже в ожидании — кадр не трогаем.
+      if (view().state !== "waiting") {
+        setState((draft) => {
+          draft.view = { state: "waiting" }
+        })
+      }
+      return
+    }
     try {
       const next = store.active(worktree)
       refreshes++
@@ -100,8 +110,8 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
   refresh()
   const timer = setInterval(refresh, opts.pollMs ?? POLL_MS)
   const offs = EXECUTION_EVENTS.map((type) => ctx.data.on(type, refresh))
-  // Корень стал известен (хост ответил) или сменился — кадр обновляется
-  // сразу, не дожидаясь тика опроса.
+  // Корень стал известен (хост ответил), сменился или снова стал неизвестен
+  // (сменилась локация) — кадр обновляется сразу, не дожидаясь тика опроса.
   const offRoot = root.subscribe(refresh)
 
   const unregister = ctx.ui.slot({

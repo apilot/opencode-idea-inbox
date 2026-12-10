@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { createRoot } from "../root.js"
 
-/** Слушатель готовности корня: зовётся, когда ответ хоста пришёл или сменился. */
+/** Слушатель корня: зовётся, когда ответ хоста пришёл или сменился — и когда корень снова стал неизвестен. */
 export type Listener = () => void
 
 /** Ключ стора TUI: чтение (undefined — корень ещё не известен) и подписка на его готовность. */
@@ -21,7 +21,9 @@ type Answer = { state: "idle" } | { state: "pending"; from: string | undefined }
  *
  * Вопрос привязан к базовой директории: локация сменилась — спрашиваем
  * заново, поздний ответ на старый вопрос не принимается. Подписчики узнают
- * о готовности сразу — сайдбар и команды не ждут тика опроса.
+ * о готовности сразу — сайдбар и команды не ждут тика опроса. Тот же знак
+ * подаёт первое чтение, заметившее смену локации: корень снова неизвестен,
+ * пока идёт новый вопрос.
  */
 export function create(ctx: Plugin.Context): Root {
   const listeners = new Set<Listener>()
@@ -29,13 +31,16 @@ export function create(ctx: Plugin.Context): Root {
   const base = (): string | undefined => ctx.location?.directory ?? ctx.data.location.default().directory
   const root = createRoot(base, () => (answer.state === "known" ? answer.host : null))
 
+  const tell = (): void => listeners.forEach((listener) => listener())
+
   const deliver = (from: string | undefined, host: string | null): void => {
     if (answer.state !== "pending" || answer.from !== from) return
     answer = { state: "known", from, host }
-    listeners.forEach((listener) => listener())
+    tell()
   }
 
   const ask = (from: string | undefined): void => {
+    const wasKnown = answer.state === "known"
     answer = { state: "pending", from }
     void ctx.client.location
       .get(from === undefined ? undefined : { location: { directory: from } })
@@ -43,6 +48,11 @@ export function create(ctx: Plugin.Context): Root {
         (location) => deliver(from, location.project?.directory ?? null),
         () => deliver(from, null),
       )
+    // Корень был известен и снова стал неизвестен (сменилась локация):
+    // подписчики узнают сразу, не дожидаясь ответа. Состояние к этому
+    // моменту уже «ждём» — чтение ключа внутри колбэка не уведомляет
+    // слушателя повторно.
+    if (wasKnown) tell()
   }
 
   const read = (): string | undefined => {

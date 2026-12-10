@@ -279,6 +279,48 @@ describe("keymap-слой", () => {
     off()
   })
 
+  test("смена location на лету: слой с прежними take-командами снят, пока ответ хоста не пришёл; вернулся после", async () => {
+    // Arrange — в каждом проекте своя идея; корень — настоящий адаптер, poll недоступен (60 с)
+    const first = await root()
+    const second = await root()
+    const old = store.add(first, "идея первого проекта")
+    const fresh = store.add(second, "идея второго проекта")
+    let current = first
+    const answers: ((location: { directory: string; project: { id: string; directory: string } }) => void)[] = []
+    const stub = stubTui()
+    const ctx = {
+      ...stub.ctx,
+      get location() {
+        return { directory: current }
+      },
+      client: {
+        location: {
+          get: () =>
+            new Promise<{ directory: string; project: { id: string; directory: string } }>((resolve) => void answers.push(resolve)),
+        },
+      },
+    } as unknown as Plugin.Context
+    const key = createTuiRoot(ctx)
+    const off = register(ctx, key, { pollMs: 60_000 })
+    answers[0]!({ directory: first, project: { id: "prj", directory: first } })
+    await settle()
+    expect(ids(layer(stub))).toContain(`idea-inbox.take.${old.id}`)
+
+    // Act — локация сменилась; опрос заметил новую директорию (здесь — чтение ключа), ответ хоста ещё не пришёл
+    current = second
+    key()
+
+    // Assert — слой без take-команд прежнего проекта: один статический хвост
+    expect(ids(layer(stub))).toEqual(["idea-inbox.open", "idea-inbox.capture", "idea-inbox.remove"])
+
+    // Ответ хоста — слой вернулся с идеями нового проекта
+    answers[1]!({ directory: second, project: { id: "prj", directory: second } })
+    await settle()
+    expect(ids(layer(stub))).toContain(`idea-inbox.take.${fresh.id}`)
+    expect(ids(layer(stub))).not.toContain(`idea-inbox.take.${old.id}`)
+    off()
+  })
+
   test("dispose снимает подписку на корень", async () => {
     // Arrange — корень, который считает подписчиков
     const dir = await root()

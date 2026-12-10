@@ -263,7 +263,7 @@ describe("store root: корень, резолвленный хостом (locat
     expect(key).toBe(gitToplevel(repo))
   })
 
-  test("listeners are told when the answer lands or changes — and never after unsubscribe", async () => {
+  test("listeners are told when the answer lands, when it changes and when the key becomes unknown — and never after unsubscribe", async () => {
     // Arrange
     const first = await tmpDir("idea-inbox-root-listen-a-")
     const second = await tmpDir("idea-inbox-root-listen-b-")
@@ -285,15 +285,15 @@ describe("store root: корень, резолвленный хостом (locat
     key()
     expect(told).toBe(1)
 
-    // Act 2 — локация сменилась: тишина, пока нет ответа; ответ — второе уведомление
+    // Act 2 — локация сменилась: чтение сразу сообщает, что ключ неизвестен; ответ — ещё одно уведомление
     stub.move(second)
     key()
-    expect(told).toBe(1)
+    expect(told).toBe(2)
     stub.requests[1]!.resolve({ directory: second, project: { id: "prj", directory: "/declared/second" } })
     await settle()
-    expect(told).toBe(2)
+    expect(told).toBe(3)
 
-    // Act 3 — отписка: новые ответы больше не доходят
+    // Act 3 — отписка: смена локации и новые ответы больше не доходят
     off()
     stub.move(first)
     key()
@@ -301,7 +301,90 @@ describe("store root: корень, резолвленный хостом (locat
     await settle()
 
     // Assert
-    expect(told).toBe(2)
+    expect(told).toBe(3)
+  })
+
+  test("a changed location tells the listeners the key is unknown again — once, at the read that noticed it", async () => {
+    // Arrange — первый корень известен, слушатель подписан
+    const first = await tmpDir("idea-inbox-root-unknown-a-")
+    const second = await tmpDir("idea-inbox-root-unknown-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    let told = 0
+    key.subscribe(() => {
+      told++
+    })
+    expect(key()).toBe("/declared/first")
+
+    // Act — локация сменилась; первое чтение это заметило
+    stub.move(second)
+    const afterMove = key()
+
+    // Assert — ключ неизвестен, слушатель узнал сразу, до ответа хоста
+    expect(afterMove).toBeUndefined()
+    expect(told).toBe(1)
+
+    // Повторные чтения, пока ответ не пришёл, не уведомляют
+    expect(key()).toBeUndefined()
+    expect(told).toBe(1)
+  })
+
+  test("a listener that reads the key inside its callback is not told recursively", async () => {
+    // Arrange — слушатель сам читает ключ в колбэке (так делает refresh сайдбара)
+    const first = await tmpDir("idea-inbox-root-reread-a-")
+    const second = await tmpDir("idea-inbox-root-reread-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    let told = 0
+    key.subscribe(() => {
+      told++
+      key()
+    })
+
+    // Act — локация сменилась
+    stub.move(second)
+    key()
+
+    // Assert — одно уведомление: чтение из колбэка не зовёт того же слушателя повторно
+    expect(told).toBe(1)
+  })
+
+  test("a late answer to the question left behind by a location change is ignored and tells no one", async () => {
+    // Arrange — первый корень известен, слушатель подписан
+    const first = await tmpDir("idea-inbox-root-late-a-")
+    const second = await tmpDir("idea-inbox-root-late-b-")
+    const third = await tmpDir("idea-inbox-root-late-c-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    let told = 0
+    key.subscribe(() => {
+      told++
+    })
+
+    // Act — локация сменилась дважды, ни одного ответа: один знак «корень неизвестен»
+    stub.move(second)
+    key()
+    stub.move(third)
+    key()
+    expect(stub.requests.map((request) => request.asked)).toEqual([first, second, third])
+    expect(told).toBe(1)
+
+    // Поздний ответ на вопрос о второй директории
+    stub.requests[1]!.resolve({ directory: second, project: { id: "prj", directory: "/declared/second" } })
+    await settle()
+
+    // Assert — не принят и никого не уведомил
+    expect(key()).toBeUndefined()
+    expect(told).toBe(1)
   })
 
   test("a host without project.directory leaves both sides on the shared resolver", async () => {

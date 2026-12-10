@@ -390,6 +390,56 @@ describe("сайдбар: готовность корня", () => {
     off()
   })
 
+  test("смена location на лету: кадр сразу уходит в ожидание и не показывает прежний список; новый — после ответа хоста", async () => {
+    // Arrange — в каждом проекте своя идея; хост отвечает на каждый вопрос отдельным промисом
+    const first = await root()
+    const second = await root()
+    store.add(first, "идея первого проекта")
+    store.add(second, "идея второго проекта")
+    let current = first
+    const answers: ((location: { directory: string; project: { id: string; directory: string } }) => void)[] = []
+    const { ctx, claims, bus } = stubTui()
+    const full = {
+      ...ctx,
+      get location() {
+        return { directory: current }
+      },
+      client: {
+        location: {
+          get: () =>
+            new Promise<{ directory: string; project: { id: string; directory: string } }>((resolve) => void answers.push(resolve)),
+        },
+      },
+    } as unknown as Plugin.Context
+    const off = register(full, createTuiRoot(full), { pollMs: 60_000 })
+    const tui = await testRender(() => claims[0]!.render() as never)
+    renders.push({ dispose: () => tui.renderer.destroy() })
+    answers[0]!({ directory: first, project: { id: "prj", directory: first } })
+    await sleep(10)
+    await tui.flush()
+    expect(tui.captureCharFrame()).toContain("идея первого проекта")
+
+    // Act — локация сменилась; опрос (здесь — событие шины) заметил новую директорию, ответ хоста ещё не пришёл
+    current = second
+    bus.emit("session.execution.started", { sessionID: "ses_mission" })
+    await tui.flush()
+
+    // Assert — кадр в ожидании: прежний список не выдаёт себя за текущий
+    const waiting = tui.captureCharFrame()
+    expect(waiting).toContain("waiting for the project root")
+    expect(waiting).not.toContain("идея первого проекта")
+    expect(waiting).toMatch(/Idea Inbox \(0\)/)
+
+    // Ответ хоста — кадр показывает список нового проекта
+    answers[1]!({ directory: second, project: { id: "prj", directory: second } })
+    await sleep(10)
+    await tui.flush()
+    const frame = tui.captureCharFrame()
+    expect(frame).toContain("идея второго проекта")
+    expect(frame).not.toContain("waiting for the project root")
+    off()
+  })
+
   test("dispose снимает подписку на корень", async () => {
     // Arrange — корень, который считает подписчиков
     const dir = await root()
