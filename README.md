@@ -225,7 +225,7 @@ The panel refreshes every ~2 seconds and never force-opens itself — toggle it
 once with your sidebar keybind.
 
 **Something is off — where can I look for clues?**
-The TUI part appends what it does to
+Both parts of the plugin, server and TUI, append what they do to
 `<worktree>/.opencode/idea-inbox/diag.log` (registrations, refresh ticks,
 errors; rotated at ~128 KB). The file is safe to delete at any time.
 
@@ -279,7 +279,8 @@ bun test            # full suite: store, tools, server, commands, TUI, live rend
 ```
 
 Source layout: `src/store.ts` (SQLite core), `src/root.ts` (worktree
-resolver shared by server and TUI), `src/server/` (tools, slash commands,
+resolver shared by server and TUI), `src/diag.ts` (the plugin's diagnostic
+log, written by server and TUI), `src/server/` (tools, slash commands,
 session events), `src/tui/` (palette commands, sidebar slot).
 
 Issues and PRs are welcome at

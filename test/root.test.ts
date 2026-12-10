@@ -83,10 +83,12 @@ interface HostRequest {
 
 /**
  * Стаб хоста под TUI-адаптером: базовая директория — ctx.location (тест
- * меняет её на лету через move), каждый location.get — управляемый промис.
+ * меняет её на лету через move), каждый location.get — управляемый промис;
+ * после fail запрос бросает синхронно.
  */
 function stubHost(directory: string) {
   let current = directory
+  let failure: Error | undefined
   const requests: HostRequest[] = []
   const ctx = {
     get location() {
@@ -94,14 +96,22 @@ function stubHost(directory: string) {
     },
     client: {
       location: {
-        get: (input?: { location?: { directory?: string } }) =>
-          new Promise((resolve, reject) => {
+        get: (input?: { location?: { directory?: string } }) => {
+          if (failure !== undefined) throw failure
+          return new Promise((resolve, reject) => {
             requests.push({ asked: input?.location?.directory, resolve, reject })
-          }),
+          })
+        },
       },
     },
   } as unknown as Parameters<typeof createTuiRoot>[0]
-  return { ctx, requests, move: (directory: string): void => void (current = directory) }
+  return {
+    ctx,
+    requests,
+    move: (directory: string): void => void (current = directory),
+    /** Хост сломался: каждый дальнейший location.get бросает синхронно с error. */
+    fail: (error: Error): void => void (failure = error),
+  }
 }
 
 /** Что TUI узнаёт о корне от хоста: project — названный хостом корень; pending — ответ ещё не пришёл; failed — запрос упал. */
@@ -263,7 +273,7 @@ describe("store root: корень, резолвленный хостом (locat
     expect(key).toBe(gitToplevel(repo))
   })
 
-  test("listeners are told when the answer lands or changes — and never after unsubscribe", async () => {
+  test("listeners are told when the answer lands, when it changes and when the key becomes unknown — and never after unsubscribe", async () => {
     // Arrange
     const first = await tmpDir("idea-inbox-root-listen-a-")
     const second = await tmpDir("idea-inbox-root-listen-b-")
@@ -285,15 +295,16 @@ describe("store root: корень, резолвленный хостом (locat
     key()
     expect(told).toBe(1)
 
-    // Act 2 — локация сменилась: тишина, пока нет ответа; ответ — второе уведомление
+    // Act 2 — локация сменилась: ключ сразу неизвестен, чтение сообщает об этом слушателям (микротаском); ответ — ещё одно уведомление
     stub.move(second)
-    key()
-    expect(told).toBe(1)
-    stub.requests[1]!.resolve({ directory: second, project: { id: "prj", directory: "/declared/second" } })
+    expect(key()).toBeUndefined()
     await settle()
     expect(told).toBe(2)
+    stub.requests[1]!.resolve({ directory: second, project: { id: "prj", directory: "/declared/second" } })
+    await settle()
+    expect(told).toBe(3)
 
-    // Act 3 — отписка: новые ответы больше не доходят
+    // Act 3 — отписка: смена локации и новые ответы больше не доходят
     off()
     stub.move(first)
     key()
@@ -301,7 +312,158 @@ describe("store root: корень, резолвленный хостом (locat
     await settle()
 
     // Assert
-    expect(told).toBe(2)
+    expect(told).toBe(3)
+  })
+
+  test("a changed location tells the listeners the key is unknown again — once, from the read that noticed it", async () => {
+    // Arrange — первый корень известен, слушатель подписан
+    const first = await tmpDir("idea-inbox-root-unknown-a-")
+    const second = await tmpDir("idea-inbox-root-unknown-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    let told = 0
+    key.subscribe(() => {
+      told++
+    })
+    expect(key()).toBe("/declared/first")
+
+    // Act — локация сменилась; первое чтение это заметило
+    stub.move(second)
+    const afterMove = key()
+
+    // Assert — ключ неизвестен сразу; слушатель узнал от этого чтения — микротаском, до ответа хоста
+    expect(afterMove).toBeUndefined()
+    await settle()
+    expect(told).toBe(1)
+
+    // Повторные чтения, пока ответ не пришёл, не уведомляют
+    expect(key()).toBeUndefined()
+    await settle()
+    expect(told).toBe(1)
+  })
+
+  test("the listener whose read notices the location change is not re-entered: every listener is told once, after that frame", async () => {
+    // Arrange — слушатели как в проде: tick команд и refresh сайдбара сами читают ключ в колбэке
+    const first = await tmpDir("idea-inbox-root-reenter-a-")
+    const second = await tmpDir("idea-inbox-root-reenter-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    const calls = { tick: 0, refresh: 0 }
+    let depth = 0
+    let deepest = 0
+    const listener =
+      (name: keyof typeof calls): (() => void) =>
+      () => {
+        calls[name]++
+        depth++
+        deepest = Math.max(deepest, depth)
+        key()
+        depth--
+      }
+    const tick = listener("tick")
+    key.subscribe(tick)
+    key.subscribe(listener("refresh"))
+
+    // Act — тик таймера: подписчик сам читает ключ, и его чтение замечает смену локации
+    stub.move(second)
+    tick()
+
+    // Assert — читатель не перезашёл в себя: глубина входа 1
+    expect(deepest).toBe(1)
+
+    // Уведомление пришло после кадра читателя: каждый слушатель — ровно один раз
+    // (tick — свой кадр с тика таймера плюс одно уведомление); чтения из колбэков никого не уведомляют повторно
+    await settle()
+    expect(calls).toEqual({ tick: 2, refresh: 1 })
+    expect(deepest).toBe(1)
+  })
+
+  test("a notification deferred by the read that noticed the change reaches no one after unsubscribe", async () => {
+    // Arrange — первый корень известен, слушатель подписан
+    const first = await tmpDir("idea-inbox-root-off-a-")
+    const second = await tmpDir("idea-inbox-root-off-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    let told = 0
+    const off = key.subscribe(() => {
+      told++
+    })
+
+    // Act — чтение заметило смену локации (уведомление отложено), и слушатель отписался до него
+    stub.move(second)
+    key()
+    off()
+    await settle()
+
+    // Assert — dispose снимает подписку и для отложенного уведомления
+    expect(told).toBe(0)
+  })
+
+  test("a host request that throws synchronously does not swallow the sign that the key is unknown", async () => {
+    // Arrange — первый корень известен, слушатель подписан
+    const first = await tmpDir("idea-inbox-root-throw-a-")
+    const second = await tmpDir("idea-inbox-root-throw-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    let told = 0
+    key.subscribe(() => {
+      told++
+    })
+
+    // Act — локация сменилась, запрос хосту упал синхронно (бросок уходит вызывающему)
+    stub.fail(new Error("location.get is broken"))
+    stub.move(second)
+    expect(() => key()).toThrow("location.get is broken")
+
+    // Assert — знак «корень неизвестен» не съеден броском: слушатель узнал сразу
+    await settle()
+    expect(told).toBe(1)
+    expect(key()).toBeUndefined()
+  })
+
+  test("a late answer to the question left behind by a location change is ignored and tells no one", async () => {
+    // Arrange — первый корень известен, слушатель подписан
+    const first = await tmpDir("idea-inbox-root-late-a-")
+    const second = await tmpDir("idea-inbox-root-late-b-")
+    const third = await tmpDir("idea-inbox-root-late-c-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+    let told = 0
+    key.subscribe(() => {
+      told++
+    })
+
+    // Act — локация сменилась дважды, ни одного ответа: один знак «корень неизвестен»
+    stub.move(second)
+    key()
+    stub.move(third)
+    key()
+    expect(stub.requests.map((request) => request.asked)).toEqual([first, second, third])
+    await settle()
+    expect(told).toBe(1)
+
+    // Поздний ответ на вопрос о второй директории
+    stub.requests[1]!.resolve({ directory: second, project: { id: "prj", directory: "/declared/second" } })
+    await settle()
+
+    // Assert — не принят и никого не уведомил
+    expect(key()).toBeUndefined()
+    expect(told).toBe(1)
   })
 
   test("a host without project.directory leaves both sides on the shared resolver", async () => {

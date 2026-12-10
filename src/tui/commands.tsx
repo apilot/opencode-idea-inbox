@@ -2,7 +2,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import * as store from "../store.js"
 import { glyph, trim, type Idea } from "../types.js"
-import { BUILD, create as createDiag } from "./diag.js"
+import { BUILD, create as createDiag } from "../diag.js"
 import { Preview } from "./preview.js"
 import type { Root } from "./root.js"
 
@@ -64,7 +64,18 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
   const tick = (): void => {
     ticks++
     const worktree = root()
-    if (worktree === undefined || worktree === "" || worktree === "/") return
+    if (worktree === undefined || worktree === "" || worktree === "/") {
+      // Корень ещё не назван или локация сменилась: активных идей нет —
+      // take-команды прежнего проекта уходят из слоя, остаётся статический
+      // хвост. Пустая строка — сигнатура пустого набора.
+      if (ideas().length > 0) {
+        stamp = ""
+        setState((draft) => {
+          draft.ideas = []
+        })
+      }
+      return
+    }
     try {
       const next = store.active(worktree)
       const sig = signature(next)
@@ -84,8 +95,8 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
 
   tick()
   const timer = setInterval(tick, opts.pollMs ?? POLL_MS)
-  // Корень стал известен (хост ответил) или сменился — слой перестраивается
-  // сразу, не дожидаясь тика опроса.
+  // Корень стал известен (хост ответил), сменился или снова стал неизвестен
+  // (сменилась локация) — слой перестраивается сразу, не дожидаясь тика опроса.
   const offRoot = root.subscribe(tick)
 
   const mission = (idea: Idea): string =>

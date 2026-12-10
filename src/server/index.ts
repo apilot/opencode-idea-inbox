@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { createRoot } from "../root.js"
 import * as store from "../store.js"
-import { create as createDiag } from "../tui/diag.js"
+import { create as createDiag } from "../diag.js"
 import { create as createCommands } from "./commands.js"
 import { create as createTools } from "./tools.js"
 
@@ -177,8 +177,8 @@ export default Plugin.define({
     })()
     // Обрыв шины не должен ронять хост, но и не проходит бесследно: без
     // записи цикл умирал молча, а идеи зависали in_progress до перезагрузки
-    // плагина. След причины — в diag.log рядом со стором (тот же файл, что
-    // ведёт TUI-часть); своих «логов сервера» у плагина нет.
+    // плагина. След причины — в diag.log рядом со стором (общий лог
+    // плагина, `src/diag.ts`); своих «логов сервера» у плагина нет.
     void loop.catch((error: unknown) => {
       diag.log("srv.error", { message: String(error) })
     })

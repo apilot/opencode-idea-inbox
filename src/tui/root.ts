@@ -1,10 +1,10 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { createRoot } from "../root.js"
 
-/** Слушатель готовности корня: зовётся, когда ответ хоста пришёл или сменился. */
+/** Слушатель корня: зовётся, когда ответ хоста пришёл или сменился — и когда корень снова стал неизвестен. */
 export type Listener = () => void
 
-/** Ключ стора TUI: чтение (undefined — корень ещё не известен) и подписка на его готовность. */
+/** Ключ стора TUI: чтение (undefined — корень ещё не известен или снова стал неизвестен) и подписка на его изменения — готовность и сброс. */
 export type Root = (() => string | undefined) & { subscribe(listener: Listener): () => void }
 
 /** Ответ хоста: не спрашивали; спросили и ждём (from — базовая директория вопроса); известно. */
@@ -21,7 +21,10 @@ type Answer = { state: "idle" } | { state: "pending"; from: string | undefined }
  *
  * Вопрос привязан к базовой директории: локация сменилась — спрашиваем
  * заново, поздний ответ на старый вопрос не принимается. Подписчики узнают
- * о готовности сразу — сайдбар и команды не ждут тика опроса.
+ * о готовности сразу — сайдбар и команды не ждут тика опроса. Первое чтение,
+ * заметившее смену локации, подаёт тот же сигнал микротаском: корень снова
+ * неизвестен, пока идёт новый вопрос, а подписчик, чьё чтение это заметило,
+ * не перезаходит в себя.
  */
 export function create(ctx: Plugin.Context): Root {
   const listeners = new Set<Listener>()
@@ -29,14 +32,25 @@ export function create(ctx: Plugin.Context): Root {
   const base = (): string | undefined => ctx.location?.directory ?? ctx.data.location.default().directory
   const root = createRoot(base, () => (answer.state === "known" ? answer.host : null))
 
+  const tell = (): void => listeners.forEach((listener) => listener())
+
   const deliver = (from: string | undefined, host: string | null): void => {
     if (answer.state !== "pending" || answer.from !== from) return
     answer = { state: "known", from, host }
-    listeners.forEach((listener) => listener())
+    tell()
   }
 
   const ask = (from: string | undefined): void => {
+    const wasKnown = answer.state === "known"
     answer = { state: "pending", from }
+    // Корень был известен и снова стал неизвестен (сменилась локация):
+    // подписчики узнают, не дожидаясь ответа. Состояние уже «ждём» — чтение
+    // ключа внутри колбэка новых уведомлений не порождает.
+    // Микротаском: смену замечает чтение самого подписчика (тик опроса,
+    // событие шины) — он заканчивает свой кадр, и уведомление не заходит
+    // в него же рекурсивно. До вопроса хосту: синхронный бросок
+    // location.get не съест знак.
+    if (wasKnown) queueMicrotask(tell)
     void ctx.client.location
       .get(from === undefined ? undefined : { location: { directory: from } })
       .then(
