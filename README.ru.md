@@ -276,7 +276,8 @@ bun test            # полный набор: store, tools, server, commands, T
 ```
 
 Структура исходников: `src/store.ts` (SQLite-ядро), `src/root.ts` (резолвер
-worktree, общий для сервера и TUI), `src/server/` (тулы, слэш-команды,
+worktree, общий для сервера и TUI), `src/diag.ts` (диагностический лог
+плагина — пишут и сервер, и TUI), `src/server/` (тулы, слэш-команды,
 события сессий), `src/tui/` (команды палитры, слот сайдбара).
 
 Issues и PR приветствуются:
