@@ -9,8 +9,9 @@ description: >-
   mission lands in your current session and execution starts immediately,
   while the sidebar status flips from parked to running to done as the agent
   works.
-  Agents can manage the backlog themselves through idea_add/idea_list/
-  idea_update/idea_start tools, and a "documented" status archives an idea
+  Agents can add ideas and run them through the idea_add/idea_list/
+  idea_update/idea_start tools (idea_update edits text only — statuses are
+  set by the plugin itself), and a "documented" status archives an idea
   after its result is written up. Storage is per-worktree SQLite, so the
   backlog survives restarts. Ships for opencode v2 (this entry) and as a
   legacy v1 line: opencode-idea-inbox@legacy-v1.
@@ -23,7 +24,7 @@ tags:
   - tui
   - sidebar
   - workflow
-min_version: "2.2.6"
+min_version: "2.4.5"
 installation: |
   ## Installation (opencode v2)
 
