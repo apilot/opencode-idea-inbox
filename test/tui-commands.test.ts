@@ -309,6 +309,7 @@ describe("keymap-слой", () => {
     // Act — локация сменилась; опрос заметил новую директорию (здесь — чтение ключа), ответ хоста ещё не пришёл
     current = second
     key()
+    await settle()
 
     // Assert — слой без take-команд прежнего проекта: один статический хвост
     expect(ids(layer(stub))).toEqual(["idea-inbox.open", "idea-inbox.capture", "idea-inbox.remove"])
