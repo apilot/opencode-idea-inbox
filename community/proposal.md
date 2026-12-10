@@ -27,11 +27,11 @@ Agents can still help with the backlog through the `idea_add` / `idea_list` / `i
 
 ## Built on supported primitives
 
-The plugin is built entirely on supported extension points: keymap command layers, the `sidebar_content` slot, and `tui.appendPrompt`/`submitPrompt` for prompt injection. No dialogs, no hacks — and the UX still feels native: one hotkey, one Enter.
+The plugin is built entirely on supported extension points: keymap command layers, the host dialog (`ctx.ui.dialog`), the `sidebar.content` slot, and `session.prompt` for prompt injection. No custom chrome, no hacks — and the UX still feels native: one hotkey, one Enter.
 
 ## Compatibility
 
-- opencode v2 (≥ 2.4.5, verified end-to-end); no runtime dependencies
+- opencode v2 (≥ 2.4.5, verified end-to-end); no runtime dependencies beyond the host-provided SDK
 - English and Russian READMEs; MIT license
 
 Repository: <https://github.com/apilot/opencode-idea-inbox>
