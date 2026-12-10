@@ -17,20 +17,22 @@ During a long session you constantly get stray thoughts — "it would be nice to
 
 `opencode-idea-inbox` adds a capture → park → dispatch loop to the TUI:
 
-- **Capture** — `/idea <text>` or the `✚ New idea…` palette entry; one turn, you stay in your current task
-- **Park** — ideas live in a per-worktree SQLite backlog, shown in the `Idea Inbox` sidebar slot with live statuses (`○ pending`, `◐ in_progress`, `● done`, `✓ documented`)
-- **Dispatch** — `Ctrl+X → I` opens the command palette with pending ideas first in Suggested; picking one injects a delegation mission ("delegate this task, use the right skills, mark it in_progress now and done when finished") into the main window and execution starts immediately. `/ideas start <id>` runs an idea in a background session instead
+- **Capture** — `/idea <text>` or `<leader>z`: the thought is parked instantly, and you stay in your current task
+- **Park** — ideas live in a per-worktree SQLite backlog that survives restarts, shown in the `Idea Inbox` sidebar slot with live statuses (`○ pending`, `◐ in_progress`, `● done`, `✓ documented`)
+- **Dispatch** — `<leader>i` opens the picker with pending ideas on top; `<space>` previews an idea's full text, `Enter` injects a delegation mission into the current session and execution starts immediately. `/ideas start <id>` runs an idea in a background session instead
 
-Statuses are set by the plugin from session execution events, not by the agent: the idea turns `◐` when it is dispatched, a background mission is closed by its session's events (`●` on a successful turn, back to `○` when the turn fails or is interrupted), and an interactive mission is accepted by you with `/ideas done`. The `idea_update` tool only edits the text — it has no `status` parameter.
+Statuses are set by the plugin — its commands, the picker and session events — never by the agent. Marking work done (`/ideas done`) or switching a status is a direct write: no model round-trip, no tokens spent. The idea turns `◐` the moment it is dispatched, a background mission is closed by its session's events (`●` on a successful turn, back to `○` when the turn fails or is interrupted), and an interactive mission is accepted by you with `/ideas done`. The `idea_update` tool edits text only: the `status` parameter was removed in 0.7.0, and a call that passes it is rejected with an error.
 
-## Why palette instead of a dialog
+Agents can still help with the backlog through the `idea_add` / `idea_list` / `idea_update` / `idea_start` tools. Since 0.8.0 the plugin validates tool arguments strictly: the host itself does not check tool input against the schema, so a malformed call gets a clear error and never reaches the store.
 
-opencode 1.18.30 has an upstream issue where dialogs opened from TUI plugins do not receive keyboard input. The plugin is therefore built entirely on supported primitives: keymap command layers (ideas registered first in Suggested), prompt injection via `tui.appendPrompt`/`submitPrompt`, and the `sidebar_content` slot. No dialogs, no hacks — and the UX still feels native: one hotkey, one Enter.
+## Built on supported primitives
+
+The plugin is built entirely on supported extension points: keymap command layers, the host dialog (`ctx.ui.dialog`), the `sidebar.content` slot, and `session.prompt` for prompt injection. No custom chrome, no hacks — and the UX still feels native: one hotkey, one Enter.
 
 ## Compatibility
 
-- opencode 1.18.30 (verified end-to-end); no runtime dependencies
-- MIT license; English and Russian READMEs
+- opencode v2 (≥ 2.4.5, verified end-to-end); no runtime dependencies beyond the host-provided SDK
+- English and Russian READMEs; MIT license
 
 Repository: <https://github.com/apilot/opencode-idea-inbox>
 
