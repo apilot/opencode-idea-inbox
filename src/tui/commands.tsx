@@ -69,6 +69,9 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
       // take-команды прежнего проекта уходят из слоя, остаётся статический
       // хвост. Пустая строка — сигнатура пустого набора.
       if (ideas().length > 0) {
+        // Сброс слоя — событие диагностике: diag пишет его по последнему
+        // известному корню, когда root() уже undefined.
+        diag.log("cmd.reset", {})
         stamp = ""
         setState((draft) => {
           draft.ideas = []
@@ -113,6 +116,21 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
 
   const toast = (message: string, variant: "info" | "error"): void => {
     ctx.ui.toast.show({ title: "idea-inbox", message, variant })
+  }
+
+  /**
+   * Корень ещё не резолвлен (ответ хоста не пришёл / локация сменилась):
+   * явный отказ тостом — тихий отказ и вводящие в заблуждение ответы
+   * («Backlog is empty») в этом окне недопустимы. Известный корень —
+   * возвращается, неизвестный — undefined после тоста.
+   */
+  const resolvedRoot = (): string | undefined => {
+    const worktree = root()
+    if (worktree === undefined || worktree === "" || worktree === "/") {
+      toast("project root is not resolved yet — try again in a moment", "info")
+      return undefined
+    }
+    return worktree
   }
 
   const take = (idea: Idea): void => {
@@ -169,8 +187,8 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
     const value = text?.trim() ?? ""
     if (value === "") return
     try {
-      const worktree = root()
-      if (worktree === undefined || worktree === "" || worktree === "/") return
+      const worktree = resolvedRoot()
+      if (worktree === undefined) return
       const idea = store.add(worktree, value)
       diag.log("cmd.capture", { id: idea.id })
       toast(`✓ ${idea.id} — ${trim(value, 40)}`, "info")
@@ -217,6 +235,7 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
    * после превью.
    */
   const open = async (current?: string): Promise<void> => {
+    if (resolvedRoot() === undefined) return
     const active = ideas()
     if (active.length === 0) {
       toast("Backlog is empty — press leader+z to capture one", "info")
@@ -452,8 +471,8 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
       group: "Idea Inbox",
       palette: true as const,
       run: () => {
-        const worktree = root()
-        if (worktree === undefined || worktree === "" || worktree === "/") return
+        const worktree = resolvedRoot()
+        if (worktree === undefined) return
         openMultiDelete(worktree, new Set())
       },
     },

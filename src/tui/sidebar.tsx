@@ -72,6 +72,9 @@ export function register(ctx: Plugin.Context, root: Root, opts: { pollMs?: numbe
       // Корень ещё не назван или локация сменилась: кадр не показывает
       // прежний список — ожидание. Уже в ожидании — кадр не трогаем.
       if (view().state !== "waiting") {
+        // Сброс кадра — событие диагностике: diag пишет его по последнему
+        // известному корню, когда root() уже undefined.
+        diag.log("sb.reset", {})
         setState((draft) => {
           draft.view = { state: "waiting" }
         })

@@ -430,7 +430,30 @@ describe("store root: корень, резолвленный хостом (locat
     // Assert — знак «корень неизвестен» не съеден броском: слушатель узнал сразу
     await settle()
     expect(told).toBe(1)
-    expect(key()).toBeUndefined()
+    // вопрос снят — sync-throw идёт путём reject: fallback на общий резолв
+    // отработал, ключ — резолв самой директории (second — не репозиторий)
+    expect(key()).toBe(second)
+  })
+
+  test("a host request that throws synchronously still falls back to the shared resolver — the question does not stay pending", async () => {
+    // Arrange — первый корень известен
+    const first = await tmpDir("idea-inbox-root-throwfb-a-")
+    const second = await tmpDir("idea-inbox-root-throwfb-b-")
+    const stub = stubHost(first)
+    const key = createTuiRoot(stub.ctx)
+    key()
+    stub.requests[0]!.resolve({ directory: first, project: { id: "prj", directory: "/declared/first" } })
+    await settle()
+
+    // Act — локация сменилась, запрос хосту упал синхронно (бросок уходит вызывающему)
+    stub.fail(new Error("location.get is broken"))
+    stub.move(second)
+    expect(() => key()).toThrow("location.get is broken")
+    await settle()
+
+    // Assert — sync-throw идёт путём reject: вопрос снят, работает общий резолв
+    // (second — не репозиторий, ключ — сама директория), вопрос не висит в pending
+    expect(key()).toBe(second)
   })
 
   test("a late answer to the question left behind by a location change is ignored and tells no one", async () => {

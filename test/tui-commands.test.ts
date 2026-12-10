@@ -344,6 +344,59 @@ describe("keymap-слой", () => {
   })
 })
 
+describe("окно неизвестного корня — явный отказ тостом", () => {
+  const PENDING_ROOT = "project root is not resolved yet — try again in a moment"
+
+  const expectPendingRootToast = (stub: ReturnType<typeof stubTui>): void => {
+    expect(stub.toasts).toHaveLength(1)
+    expect(stub.toasts[0]?.message).toBe(PENDING_ROOT)
+    expect(stub.toasts[0]?.variant).toBe("info")
+  }
+
+  test("leader+i при неизвестном корне тостит — «Backlog is empty» больше нет", async () => {
+    // Arrange — корень ещё не резолвлен (ответ хоста не пришёл / локация сменилась)
+    const stub = stubTui()
+    const off = register(stub.ctx, ready(() => undefined))
+
+    // Act
+    byId(layer(stub), "idea-inbox.open").run()
+    await settle()
+
+    // Assert — вместо вводящего в заблуждение «Backlog is empty» — честный отказ; пикер не открыт
+    expectPendingRootToast(stub)
+    expect(stub.dialogs.select).toHaveLength(0)
+    off()
+  })
+
+  test("leader+z при неизвестном корне: текст введён — отказ явен, тихой потери нет", async () => {
+    // Arrange — диалог захвата открыт, текст уже введён
+    const stub = stubTui()
+    stub.answers.prompt = "введённая мысль"
+    const off = register(stub.ctx, ready(() => undefined))
+
+    // Act
+    byId(layer(stub), "idea-inbox.capture").run()
+    await settle()
+
+    // Assert — введённый текст не теряется молча: явный отказ тостом
+    expect(stub.dialogs.prompt).toHaveLength(1)
+    expectPendingRootToast(stub)
+    off()
+  })
+
+  test("remove при неизвестном корне даёт тот же тост, выбор не открыт", async () => {
+    const stub = stubTui()
+    const off = register(stub.ctx, ready(() => undefined))
+
+    byId(layer(stub), "idea-inbox.remove").run()
+    await settle()
+
+    expectPendingRootToast(stub)
+    expect(stub.dialogs.select).toHaveLength(0)
+    off()
+  })
+})
+
 describe("take", () => {
   test("отправляет миссию без протокола idea_update в текущую сессию", async () => {
     // Arrange
