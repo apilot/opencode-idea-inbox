@@ -4,7 +4,7 @@ import type { RGBA } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
 import * as store from "../store.js"
 import { glyph, trim, type Idea, type IdeaStatus } from "../types.js"
-import { BUILD, create as createDiag } from "./diag.js"
+import { BUILD, create as createDiag } from "../diag.js"
 import type { Root } from "./root.js"
 
 const LIMIT = 36

@@ -2,7 +2,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import * as store from "../store.js"
 import { glyph, trim, type Idea } from "../types.js"
-import { BUILD, create as createDiag } from "./diag.js"
+import { BUILD, create as createDiag } from "../diag.js"
 import { Preview } from "./preview.js"
 import type { Root } from "./root.js"
 

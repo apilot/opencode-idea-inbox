@@ -2,7 +2,7 @@ import { Database, type SQLQueryBindings } from "bun:sqlite"
 import fs from "node:fs"
 import path from "node:path"
 import { isIdea, type Idea, type IdeaStatus } from "./types.js"
-import { create as createDiag } from "./tui/diag.js"
+import { create as createDiag } from "./diag.js"
 
 /** Каталог хранилища внутри worktree. */
 function dir(worktree: string): string {

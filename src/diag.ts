@@ -9,9 +9,10 @@ export interface Diag {
 }
 
 /**
- * Диагностика TUI-части: append-only лог рядом со стором
- * (<worktree>/.opencode/idea-inbox/diag.log). Никогда не бросает —
- * диагностика не имеет права ронять плагин. Ротация по размеру.
+ * Диагностика плагина: append-only лог рядом со стором
+ * (<worktree>/.opencode/idea-inbox/diag.log). Файл один на проект, пишут
+ * в него и серверная часть, и TUI. Никогда не бросает — диагностика не
+ * имеет права ронять плагин. Ротация по размеру.
  */
 export function create(root: () => string | undefined): Diag {
   const file = (): string | undefined => {

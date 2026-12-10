@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { createRoot } from "../root.js"
 import * as store from "../store.js"
-import { create as createDiag } from "../tui/diag.js"
+import { create as createDiag } from "../diag.js"
 import { create as createCommands } from "./commands.js"
 import { create as createTools } from "./tools.js"
 
