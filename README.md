@@ -198,6 +198,11 @@ but lets unknown keys through even when the schema says
 `additionalProperties: false` — so the plugin's own guard rejects those with a
 clear error, and a malformed call never reaches the store.
 
+Since 0.10.0 `idea_list` takes an optional `limit` (integer ≥ 1, default 100):
+when the backlog is longer, the tool shows the first `limit` rows and ends with
+a footer saying how many ideas are left out, instead of letting the host cut
+the table in the middle.
+
 ### Status lifecycle
 
 Statuses are set by the plugin — its commands, pickers and session events — never by the agent:

@@ -28,6 +28,16 @@ function startError(error: unknown): Result {
 const UNTOUCHED = "Текст идеи не изменён. Статус меняет пользователь командой `/ideas done`."
 
 /**
+ * Сколько идей idea_list выводит без явного limit. Хост обрезает вывод тула,
+ * который не влез в 50 KiB или 2000 строк, с середины — модель теряет строки
+ * таблицы молча (opencode v2.6.6, packages/core/src/tool-output.ts: MAX_BYTES,
+ * MAX_LINES). Строка таблицы — ~40 байт разметки + текст идеи; обычная
+ * однострочная идея даёт 100–250 байт, 100 строк ≈ 10–25 КБ — не больше
+ * половины порога хоста. Лишнее отрезаем сами и объявляем это футером.
+ */
+const LIST_LIMIT = 100
+
+/**
  * Тулы idea-inbox для агента (V2 Tool.Info: JSON Schema вход, Result-ответ).
  *
  * Вход каждого тула сначала проходит строгий guard (parseArgs): отказ —
@@ -100,6 +110,11 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
             enum: [...STATUSES],
             description: "Фильтр по статусу (documented — архив). Опустить — все активные",
           },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            description: `Сколько идей вывести (по умолчанию ${LIST_LIMIT}); об усечении скажет футер`,
+          },
         },
         additionalProperties: false,
       },
@@ -108,9 +123,10 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
           required: [],
           optional: ["status"],
           enums: { status: STATUSES },
+          integers: { limit: 1 },
         })
         if (!parsed.ok) return reply(parsed.message)
-        const { status } = parsed.value
+        const { status, limit = LIST_LIMIT } = parsed.value
         const worktree = root()
         let filtered: Idea[]
         try {
@@ -120,10 +136,17 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         }
         if (filtered.length === 0) return reply("Бэклог пуст.")
 
-        const rows = filtered.map(
+        // Явное усечение вместо обрезки хоста с середины: строки и порядок прежние,
+        // футер — только когда что-то не показано.
+        const shown = filtered.slice(0, limit)
+        const rows = shown.map(
           (idea) => `| \`${idea.id}\` | ${glyph(idea.status)} ${idea.status} | ${idea.text} |`,
         )
-        return reply(["| id | статус | идея |", "| --- | --- | --- |", ...rows].join("\n"))
+        const footer =
+          shown.length < filtered.length
+            ? [`Показано ${shown.length} из ${filtered.length} идей — уточните фильтр \`status\` или передайте \`limit\`.`]
+            : []
+        return reply(["| id | статус | идея |", "| --- | --- | --- |", ...rows, ...footer].join("\n"))
       },
     },
 

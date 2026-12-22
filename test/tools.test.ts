@@ -7,7 +7,7 @@ import type { Info, Result, ToolContext } from "@opencode/plugin/promise/tool"
 import { create } from "../src/server/tools.js"
 import { mission } from "../src/server/mission.js"
 import * as store from "../src/store.js"
-import type { Idea } from "../src/types.js"
+import { glyph, type Idea } from "../src/types.js"
 
 /** V2 create() возвращает массив — доступ к тулу по имени. */
 const tool = (tools: Info[], name: string): Info => {
@@ -154,6 +154,20 @@ describe("idea_add", () => {
   })
 })
 
+/** Строки таблицы idea_list — по одной на показанную идею (шапку, разделитель и футер отсекает). */
+const dataRows = (out: string): string[] => out.split("\n").filter((line) => line.startsWith("| `idea_"))
+
+/** Таблица idea_list целиком в прежнем формате — эталон побайтовой регрессии (без футера). */
+const table = (ideas: readonly Idea[]): string =>
+  [
+    "| id | статус | идея |",
+    "| --- | --- | --- |",
+    ...ideas.map((idea) => `| \`${idea.id}\` | ${glyph(idea.status)} ${idea.status} | ${idea.text} |`),
+  ].join("\n")
+
+/** Default параметра limit — закреплён комментарием в схеме idea_list. */
+const DEFAULT_LIMIT = 100
+
 describe("idea_list", () => {
   test("empty backlog reports emptiness", async () => {
     const worktree = await root()
@@ -191,7 +205,59 @@ describe("idea_list", () => {
     expect(out).not.toContain("ждёт")
   })
 
-  test("status schema declares the allowed values for the model (enum)", () => {
+  test("small backlog: the table is byte-identical and carries no footer", async () => {
+    const worktree = await root()
+    store.add(worktree, "первая")
+    store.add(worktree, "вторая")
+    store.add(worktree, "третья")
+
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({}, toolCtx))
+
+    // Всё поместилось — вывод ровно такой, как до появления limit
+    expect(out).toBe(table(store.active(worktree)))
+    expect(out).not.toContain("Показано")
+  })
+
+  test("more ideas than the default limit: exactly that many rows and a footer with both counts", async () => {
+    const worktree = await root()
+    for (let i = 1; i <= DEFAULT_LIMIT + 3; i++) store.add(worktree, `идея ${i}`)
+    const shown = store.active(worktree).slice(0, DEFAULT_LIMIT)
+
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({}, toolCtx))
+
+    // Act + Assert — порядок стора сохранён, усечение объявлено явным футером
+    expect(dataRows(out)).toEqual(dataRows(table(shown)))
+    expect(out.split("\n")).toHaveLength(DEFAULT_LIMIT + 3)
+    expect(out.split("\n").at(-1)).toBe(
+      `Показано ${DEFAULT_LIMIT} из ${DEFAULT_LIMIT + 3} идей — уточните фильтр \`status\` или передайте \`limit\`.`,
+    )
+  })
+
+  test("limit above the idea count: every row of the filtered list, no footer", async () => {
+    const worktree = await root()
+    store.add(worktree, "первая")
+    store.add(worktree, "вторая")
+    const done = store.add(worktree, "выполнено")
+    store.update(worktree, done.id, { status: "done" })
+
+    // limit применяется к уже отфильтрованному списку
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({ status: "done", limit: 10 }, toolCtx))
+
+    expect(out).toBe(table([store.find(worktree, done.id)!]))
+  })
+
+  test("explicit limit is respected: first rows in store order, footer with both counts", async () => {
+    const worktree = await root()
+    for (let i = 1; i <= 5; i++) store.add(worktree, `идея ${i}`)
+    const shown = store.active(worktree).slice(0, 2)
+
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({ limit: 2 }, toolCtx))
+
+    expect(dataRows(out)).toEqual(dataRows(table(shown)))
+    expect(out.split("\n").at(-1)).toBe("Показано 2 из 5 идей — уточните фильтр `status` или передайте `limit`.")
+  })
+
+  test("schema declares the allowed values for the model: status enum, integer limit", () => {
     const tools = build("/unused", fakeSession("ses_x"))
     const schema = tool(tools, "idea_list").input as { properties: Record<string, unknown> }
 
@@ -200,6 +266,8 @@ describe("idea_list", () => {
       type: "string",
       enum: ["pending", "in_progress", "done", "documented"],
     })
+    // limit — то же ограничение, что проверяет guard (целое ≥ 1)
+    expect(schema.properties.limit).toMatchObject({ type: "integer", minimum: 1 })
   })
 })
 
@@ -485,6 +553,17 @@ describe("argument guard", () => {
 
     for (const [name, raw] of calls) {
       await refused(tools, name, raw)
+    }
+
+    untouched()
+  })
+
+  test("limit below 1, fractional or not a number is refused by name, the store stays untouched", async () => {
+    const { tools, untouched } = await rig()
+
+    for (const limit of [0, 1.5, "5"]) {
+      const out = await refused(tools, "idea_list", { limit })
+      expect(out).toContain("idea_list требует в ключе limit целое число не меньше 1")
     }
 
     untouched()
