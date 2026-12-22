@@ -54,20 +54,20 @@ jobs:
           body: |
             opencode v2 plugin API port. Requires opencode >= 2.4.5.
 
-            What's new in 0.9.0:
+            What's new in 0.10.0:
 
-            - While the project root is not resolved yet, `leader+i`,
-              `leader+z` (capture) and remove now show an explicit toast
-              — `project root is not resolved yet — try again in a
-              moment` — instead of a misleading `Backlog is empty` or a
-              silent drop of typed text
-            - A synchronous throw from the host location query now takes
-              the same fallback path as a rejected promise: the pending
-              root question no longer sticks forever
-            - The diag log survives the location-change window: it
-              remembers the last known project root and records the
-              sidebar and command frame resets (`sb.reset`, `cmd.reset`);
-              a one-time directory creation no longer silently drops log
-              entries after switching projects
-            - A test guard keeps the TUI layer from importing the server
-              layer, catching cross-layer imports before they land
+            - Aligned with opencode 2.6.6: built against
+              `@opencode/plugin` 2.6.6, `@opencode/theme` 2.6.6 and
+              `@opentui/*` 0.9.18; the plugin API contracts this plugin
+              relies on are unchanged since 2.5.1
+            - `idea_list` takes an optional `limit` (an integer >= 1,
+              100 by default): a long backlog is cut to the oldest rows
+              with a footer naming both counts (`Показано N из M`)
+              instead of being trimmed from the middle by the host
+              (opencode >= 2.6.4 cuts oversized tool output)
+            - `idea_start` does not launch an idea when the calling
+              step was already interrupted (`context.signal` is
+              aborted): no session is spawned and the idea keeps its
+              status. Reading the signal opts the tool into the host's
+              cooperative stop — a stop in the middle of a launch lets
+              the tool finish, and its result is still reported

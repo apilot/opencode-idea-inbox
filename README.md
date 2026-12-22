@@ -50,9 +50,9 @@ Supported versions for the current v2 release:
 | Component | Version |
 | --------- | ------- |
 | opencode host | ≥ 2.4.5 |
-| `@opencode/plugin` (SDK) | 2.5.1 |
-| `@opencode/theme` | 2.5.1 |
-| OpenTUI (`@opentui/core`, `@opentui/solid`) | 0.9.13 |
+| `@opencode/plugin` (SDK) | 2.6.6 |
+| `@opencode/theme` | 2.6.6 |
+| OpenTUI (`@opentui/core`, `@opentui/solid`) | 0.9.18 |
 
 > **The #1 "it doesn't load" cause:** opencode **v2** reads the `plugins` key
 > (plural) and silently ignores the v1 `plugin` key. If nothing shows up after
@@ -192,9 +192,25 @@ below). A call to `idea_update` with a `status` argument is rejected — the too
 answers with an error and leaves the idea untouched — so drop it from your own
 prompts and skills.
 
-Since 0.8.0 the plugin also validates tool arguments strictly: the host itself
-does not check tool input against the schema, so a malformed call gets a clear
-error from the plugin and never reaches the store.
+Since 0.8.0 the plugin validates tool arguments on top of the host. The host
+itself rejects wrong types, missing required keys and values outside an enum,
+but lets unknown keys through even when the schema says
+`additionalProperties: false` — so the plugin's own guard rejects those with a
+clear error, and a malformed call never reaches the store.
+
+Since 0.10.0 `idea_list` takes an optional `limit` (integer ≥ 1, default 100):
+when the backlog is longer, the tool shows the first `limit` rows and ends with
+a footer naming both counts (`Показано N из M`), instead of letting the host
+cut the table in the middle.
+
+Since 0.10.0 `idea_start` honours the abort signal of the calling step
+(opencode 2.6.0+): if the step is already cancelled, the tool answers that the
+launch was cancelled and leaves the idea untouched. Reading the signal opts the
+tool into the host's cooperative stop: a stop in the middle of a launch lets
+the tool finish, and its result (the session may already be spawned) is still
+reported; the pre-check cancels only a launch that has not started yet. On
+hosts older than 2.6.0 the context carries no signal and the tool works as
+before.
 
 ### Status lifecycle
 

@@ -7,7 +7,7 @@ import type { Info, Result, ToolContext } from "@opencode/plugin/promise/tool"
 import { create } from "../src/server/tools.js"
 import { mission } from "../src/server/mission.js"
 import * as store from "../src/store.js"
-import type { Idea } from "../src/types.js"
+import { glyph, type Idea } from "../src/types.js"
 
 /** V2 create() возвращает массив — доступ к тулу по имени. */
 const tool = (tools: Info[], name: string): Info => {
@@ -154,6 +154,20 @@ describe("idea_add", () => {
   })
 })
 
+/** Строки таблицы idea_list — по одной на показанную идею (шапку, разделитель и футер отсекает). */
+const dataRows = (out: string): string[] => out.split("\n").filter((line) => line.startsWith("| `idea_"))
+
+/** Таблица idea_list целиком в прежнем формате — эталон побайтовой регрессии (без футера). */
+const table = (ideas: readonly Idea[]): string =>
+  [
+    "| id | статус | идея |",
+    "| --- | --- | --- |",
+    ...ideas.map((idea) => `| \`${idea.id}\` | ${glyph(idea.status)} ${idea.status} | ${idea.text} |`),
+  ].join("\n")
+
+/** Default параметра limit — закреплён комментарием в схеме idea_list. */
+const DEFAULT_LIMIT = 100
+
 describe("idea_list", () => {
   test("empty backlog reports emptiness", async () => {
     const worktree = await root()
@@ -191,7 +205,76 @@ describe("idea_list", () => {
     expect(out).not.toContain("ждёт")
   })
 
-  test("status schema declares the allowed values for the model (enum)", () => {
+  test("small backlog: the table is byte-identical and carries no footer", async () => {
+    const worktree = await root()
+    store.add(worktree, "первая")
+    store.add(worktree, "вторая")
+    store.add(worktree, "третья")
+
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({}, toolCtx))
+
+    // Всё поместилось — вывод ровно такой, как до появления limit
+    expect(out).toBe(table(store.active(worktree)))
+    expect(out).not.toContain("Показано")
+  })
+
+  test("more ideas than the default limit: exactly that many rows and a footer with both counts", async () => {
+    const worktree = await root()
+    for (let i = 1; i <= DEFAULT_LIMIT + 3; i++) store.add(worktree, `идея ${i}`)
+    const shown = store.active(worktree).slice(0, DEFAULT_LIMIT)
+
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({}, toolCtx))
+
+    // Act + Assert — порядок стора сохранён, усечение объявлено явным футером
+    expect(dataRows(out)).toEqual(dataRows(table(shown)))
+    expect(out.split("\n")).toHaveLength(DEFAULT_LIMIT + 3)
+    expect(out.split("\n").at(-1)).toBe(
+      `Показано ${DEFAULT_LIMIT} из ${DEFAULT_LIMIT + 3} — уточните фильтр \`status\` или передайте \`limit\`.`,
+    )
+  })
+
+  test("limit above the idea count: every row of the filtered list, no footer", async () => {
+    const worktree = await root()
+    store.add(worktree, "первая")
+    store.add(worktree, "вторая")
+    const done = store.add(worktree, "выполнено")
+    store.update(worktree, done.id, { status: "done" })
+
+    // limit применяется к уже отфильтрованному списку
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({ status: "done", limit: 10 }, toolCtx))
+
+    expect(out).toBe(table([store.find(worktree, done.id)!]))
+  })
+
+  test("limit under a status filter: first rows of that status, footer counts the filtered list", async () => {
+    const worktree = await root()
+    for (let i = 1; i <= 5; i++) store.add(worktree, `ждёт ${i}`)
+    for (let i = 1; i <= 3; i++) {
+      const done = store.add(worktree, `выполнено ${i}`)
+      store.update(worktree, done.id, { status: "done" })
+    }
+    const shown = store.byStatus(worktree, "pending").slice(0, 2)
+
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({ status: "pending", limit: 2 }, toolCtx))
+
+    // M в футере — число отфильтрованных идей, а не весь бэклог
+    expect(dataRows(out)).toEqual(dataRows(table(shown)))
+    expect(out.split("\n")).toHaveLength(2 + 2 + 1)
+    expect(out.split("\n").at(-1)).toBe("Показано 2 из 5 — уточните фильтр `status` или передайте `limit`.")
+  })
+
+  test("explicit limit is respected: first rows in store order, footer with both counts", async () => {
+    const worktree = await root()
+    for (let i = 1; i <= 5; i++) store.add(worktree, `идея ${i}`)
+    const shown = store.active(worktree).slice(0, 2)
+
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({ limit: 2 }, toolCtx))
+
+    expect(dataRows(out)).toEqual(dataRows(table(shown)))
+    expect(out.split("\n").at(-1)).toBe("Показано 2 из 5 — уточните фильтр `status` или передайте `limit`.")
+  })
+
+  test("schema declares the allowed values for the model: status enum, integer limit", () => {
     const tools = build("/unused", fakeSession("ses_x"))
     const schema = tool(tools, "idea_list").input as { properties: Record<string, unknown> }
 
@@ -200,6 +283,8 @@ describe("idea_list", () => {
       type: "string",
       enum: ["pending", "in_progress", "done", "documented"],
     })
+    // limit — то же ограничение, что проверяет guard (целое ≥ 1)
+    expect(schema.properties.limit).toMatchObject({ type: "integer", minimum: 1 })
   })
 })
 
@@ -375,6 +460,59 @@ describe("idea_start", () => {
   })
 })
 
+describe("idea_start × context.signal", () => {
+  /**
+   * Контекст с сигналом вызывающего шага: opencode 2.6.0+ передаёт в тул AbortSignal шага;
+   * undefined — хост младше 2.6.0, сигнал в контекст не приходил.
+   */
+  const ctxWithSignal = (signal: AbortSignal | undefined): ToolContext =>
+    ({ ...toolCtx, signal }) as ToolContext
+
+  test("aborted signal: the launch is cancelled — no session, the idea stays pending", async () => {
+    // Arrange
+    const worktree = await root()
+    const spy = fakeSession("ses_bg_1")
+    const list = build(worktree, spy)
+    const idea = store.add(worktree, "не запускать")
+
+    // Act — вызывающий шаг прерван ещё до вызова тула
+    const out = text(await tool(list, "idea_start").execute({ id: idea.id }, ctxWithSignal(AbortSignal.abort())))
+
+    // Assert — миссия не запускалась, стор не тронут
+    expect(out).toContain("отменён")
+    expect(spy.created.value).toBeUndefined()
+    expect(spy.prompted.value).toBeUndefined()
+    expect(spy.background.size).toBe(0)
+    expect(store.find(worktree, idea.id)).toEqual(idea)
+  })
+
+  test("live signal: launched exactly as without the signal", async () => {
+    const worktree = await root()
+    const spy = fakeSession("ses_bg_1")
+    const idea = store.add(worktree, "запустить")
+
+    const out = text(
+      await tool(build(worktree, spy), "idea_start").execute({ id: idea.id }, ctxWithSignal(new AbortController().signal)),
+    )
+
+    expect(out).toContain("Запущено в фон")
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    expect(spy.created.value).toBeDefined()
+  })
+
+  test("no signal in the context (host < 2.6.0): launched exactly as before", async () => {
+    const worktree = await root()
+    const spy = fakeSession("ses_bg_1")
+    const idea = store.add(worktree, "запустить")
+
+    const out = text(await tool(build(worktree, spy), "idea_start").execute({ id: idea.id }, ctxWithSignal(undefined)))
+
+    expect(out).toContain("Запущено в фон")
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    expect(spy.created.value).toBeDefined()
+  })
+})
+
 describe("argument guard", () => {
   const names = ["idea_add", "idea_list", "idea_update", "idea_start"] as const
 
@@ -485,6 +623,17 @@ describe("argument guard", () => {
 
     for (const [name, raw] of calls) {
       await refused(tools, name, raw)
+    }
+
+    untouched()
+  })
+
+  test("limit below 1, fractional or not a number is refused by name, the store stays untouched", async () => {
+    const { tools, untouched } = await rig()
+
+    for (const limit of [0, -1, 1.5, "5", null, []]) {
+      const out = await refused(tools, "idea_list", { limit })
+      expect(out).toContain("idea_list требует в ключе limit целое число не меньше 1")
     }
 
     untouched()
