@@ -192,9 +192,11 @@ below). A call to `idea_update` with a `status` argument is rejected — the too
 answers with an error and leaves the idea untouched — so drop it from your own
 prompts and skills.
 
-Since 0.8.0 the plugin also validates tool arguments strictly: the host itself
-does not check tool input against the schema, so a malformed call gets a clear
-error from the plugin and never reaches the store.
+Since 0.8.0 the plugin validates tool arguments on top of the host. The host
+itself rejects wrong types, missing required keys and values outside an enum,
+but lets unknown keys through even when the schema says
+`additionalProperties: false` — so the plugin's own guard rejects those with a
+clear error, and a malformed call never reaches the store.
 
 ### Status lifecycle
 

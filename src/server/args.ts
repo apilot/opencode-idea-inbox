@@ -20,11 +20,12 @@ type Enums<R extends readonly string[], O extends readonly string[]> = Partial<
 
 /**
  * Строгий guard входа тула на границе (validate at boundaries) — один на все тулы.
- * Хост не всегда отвергает чужие ключи (additionalProperties: false) и не
- * гарантирует объект: cast `raw as …` без проверки молча терял лишние ключи или
- * бросал TypeError. Пропускает только объект с разрешёнными строковыми ключами,
- * для ключей с enum — со значением из списка; отказ — готовый текст ошибки, до
- * стора такой вызов не доходит.
+ * Хост отвергает не-объект, неверный тип, отсутствующий required-ключ и значение
+ * вне enum, но лишние ключи пропускает даже при additionalProperties: false —
+ * их ловит только этот guard (cast `raw as …` без проверки молча терял лишние
+ * ключи или бросал TypeError). Пропускает только объект с разрешёнными
+ * строковыми ключами, для ключей с enum — со значением из списка; отказ —
+ * готовый текст ошибки, до стора такой вызов не доходит.
  */
 export function parseArgs<const R extends readonly string[], const O extends readonly string[] = []>(
   raw: unknown,
@@ -50,8 +51,9 @@ export function parseArgs<const R extends readonly string[], const O extends rea
     if (typeof value !== "string") {
       return fail(`${tool} требует строку в ключе ${key}, получено значение типа ${kindOf(value)}.`)
     }
-    // enum модель видит в схеме, но хост не гарантирует его проверку: значение вне списка
-    // раньше молча читалось как «фильтра нет» (idea_list с status: "foo" отдавал активные).
+    // enum хост проверяет сам, guard дублирует его тем же списком — дёшево и не
+    // зависит от версии хоста: значение вне списка раньше молча читалось как
+    // «фильтра нет» (idea_list с status: "foo" отдавал активные).
     // Лишние ключи уже отвергнуты выше, поэтому сужение до keyof Enums корректно.
     const oneOf = fields.enums?.[key as keyof Enums<R, O>]
     if (oneOf !== undefined && !oneOf.includes(value)) {

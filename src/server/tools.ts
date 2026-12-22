@@ -96,7 +96,7 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         properties: {
           status: {
             type: "string",
-            // Допустимые значения модель видит в enum, guard проверяет их тем же списком
+            // enum хост тоже проверяет; guard дублирует список — дёшево и не зависит от версии хоста
             enum: [...STATUSES],
             description: "Фильтр по статусу (documented — архив). Опустить — все активные",
           },
@@ -140,7 +140,7 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         additionalProperties: false,
       },
       async execute(raw) {
-        // Хост не всегда отвергает unknown key (additionalProperties: false):
+        // Хост пропускает unknown key даже при additionalProperties: false:
         // лишние ключи — например status — отвергает guard, иначе они молча теряются.
         const parsed = parseArgs(raw, "idea_update", { required: ["id", "text"] })
         if (!parsed.ok) return reply(`${parsed.message} ${UNTOUCHED}`)
