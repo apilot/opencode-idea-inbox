@@ -49,9 +49,9 @@
 | Компонент | Версия |
 | --------- | ------ |
 | хост opencode | ≥ 2.4.5 |
-| `@opencode/plugin` (SDK) | 2.5.1 |
-| `@opencode/theme` | 2.5.1 |
-| OpenTUI (`@opentui/core`, `@opentui/solid`) | 0.9.13 |
+| `@opencode/plugin` (SDK) | 2.6.6 |
+| `@opencode/theme` | 2.6.6 |
+| OpenTUI (`@opentui/core`, `@opentui/solid`) | 0.9.18 |
 
 > **Причина №1 «не загружается»:** opencode **v2** читает ключ `plugins`
 > (множественное число) и молча игнорирует v1-ключ `plugin`. Если после
