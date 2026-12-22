@@ -229,7 +229,7 @@ describe("idea_list", () => {
     expect(dataRows(out)).toEqual(dataRows(table(shown)))
     expect(out.split("\n")).toHaveLength(DEFAULT_LIMIT + 3)
     expect(out.split("\n").at(-1)).toBe(
-      `Показано ${DEFAULT_LIMIT} из ${DEFAULT_LIMIT + 3} идей — уточните фильтр \`status\` или передайте \`limit\`.`,
+      `Показано ${DEFAULT_LIMIT} из ${DEFAULT_LIMIT + 3} — уточните фильтр \`status\` или передайте \`limit\`.`,
     )
   })
 
@@ -246,6 +246,23 @@ describe("idea_list", () => {
     expect(out).toBe(table([store.find(worktree, done.id)!]))
   })
 
+  test("limit under a status filter: first rows of that status, footer counts the filtered list", async () => {
+    const worktree = await root()
+    for (let i = 1; i <= 5; i++) store.add(worktree, `ждёт ${i}`)
+    for (let i = 1; i <= 3; i++) {
+      const done = store.add(worktree, `выполнено ${i}`)
+      store.update(worktree, done.id, { status: "done" })
+    }
+    const shown = store.byStatus(worktree, "pending").slice(0, 2)
+
+    const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({ status: "pending", limit: 2 }, toolCtx))
+
+    // M в футере — число отфильтрованных идей, а не весь бэклог
+    expect(dataRows(out)).toEqual(dataRows(table(shown)))
+    expect(out.split("\n")).toHaveLength(2 + 2 + 1)
+    expect(out.split("\n").at(-1)).toBe("Показано 2 из 5 — уточните фильтр `status` или передайте `limit`.")
+  })
+
   test("explicit limit is respected: first rows in store order, footer with both counts", async () => {
     const worktree = await root()
     for (let i = 1; i <= 5; i++) store.add(worktree, `идея ${i}`)
@@ -254,7 +271,7 @@ describe("idea_list", () => {
     const out = text(await tool(build(worktree, fakeSession("ses_x")), "idea_list").execute({ limit: 2 }, toolCtx))
 
     expect(dataRows(out)).toEqual(dataRows(table(shown)))
-    expect(out.split("\n").at(-1)).toBe("Показано 2 из 5 идей — уточните фильтр `status` или передайте `limit`.")
+    expect(out.split("\n").at(-1)).toBe("Показано 2 из 5 — уточните фильтр `status` или передайте `limit`.")
   })
 
   test("schema declares the allowed values for the model: status enum, integer limit", () => {
@@ -614,7 +631,7 @@ describe("argument guard", () => {
   test("limit below 1, fractional or not a number is refused by name, the store stays untouched", async () => {
     const { tools, untouched } = await rig()
 
-    for (const limit of [0, 1.5, "5"]) {
+    for (const limit of [0, -1, 1.5, "5", null, []]) {
       const out = await refused(tools, "idea_list", { limit })
       expect(out).toContain("idea_list требует в ключе limit целое число не меньше 1")
     }

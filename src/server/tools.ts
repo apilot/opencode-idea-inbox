@@ -144,7 +144,7 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         )
         const footer =
           shown.length < filtered.length
-            ? [`Показано ${shown.length} из ${filtered.length} идей — уточните фильтр \`status\` или передайте \`limit\`.`]
+            ? [`Показано ${shown.length} из ${filtered.length} — уточните фильтр \`status\` или передайте \`limit\`.`]
             : []
         return reply(["| id | статус | идея |", "| --- | --- | --- |", ...rows, ...footer].join("\n"))
       },
