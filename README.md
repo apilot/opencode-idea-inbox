@@ -200,12 +200,17 @@ clear error, and a malformed call never reaches the store.
 
 Since 0.10.0 `idea_list` takes an optional `limit` (integer ≥ 1, default 100):
 when the backlog is longer, the tool shows the first `limit` rows and ends with
-a footer saying how many ideas are left out, instead of letting the host cut
-the table in the middle.
+a footer naming both counts (`Показано N из M`), instead of letting the host
+cut the table in the middle.
 
 Since 0.10.0 `idea_start` honours the abort signal of the calling step
 (opencode 2.6.0+): if the step is already cancelled, the tool answers that the
-launch was cancelled and leaves the idea untouched.
+launch was cancelled and leaves the idea untouched. Reading the signal opts the
+tool into the host's cooperative stop: a stop in the middle of a launch lets
+the tool finish, and its result (the session may already be spawned) is still
+reported; the pre-check cancels only a launch that has not started yet. On
+hosts older than 2.6.0 the context carries no signal and the tool works as
+before.
 
 ### Status lifecycle
 
