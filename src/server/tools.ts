@@ -197,10 +197,18 @@ export function create(root: () => string, ctx: Plugin.Context, background: Back
         required: ["id"],
         additionalProperties: false,
       },
-      async execute(raw) {
+      async execute(raw, context) {
         const parsed = parseArgs(raw, "idea_start", { required: ["id"] })
         if (!parsed.ok) return reply(parsed.message)
         const { id } = parsed.value
+        // opencode 2.6.0+ передаёт AbortSignal вызывающего шага (#70874): шаг уже
+        // отменён — фоновую миссию не запускаем. На хостах младше 2.6.0 сигнала в
+        // контексте нет (undefined) — обычный путь. Отмена в середине запуска не
+        // обрабатывается: фоновая сессия переживает вызывающую, откат — лишняя сложность.
+        const signal: AbortSignal | undefined = context.signal
+        if (signal?.aborted) {
+          return reply(`Запуск отменён: вызывающий шаг прерван. Идея \`${id}\` не запущена, статус не изменён.`)
+        }
         let started: Outcome<string>
         try {
           started = await start({ root, session: ctx.session, background }, id)

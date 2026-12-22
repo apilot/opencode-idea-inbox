@@ -443,6 +443,59 @@ describe("idea_start", () => {
   })
 })
 
+describe("idea_start × context.signal", () => {
+  /**
+   * Контекст с сигналом вызывающего шага: opencode 2.6.0+ передаёт в тул AbortSignal шага;
+   * undefined — хост младше 2.6.0, сигнал в контекст не приходил.
+   */
+  const ctxWithSignal = (signal: AbortSignal | undefined): ToolContext =>
+    ({ ...toolCtx, signal }) as ToolContext
+
+  test("aborted signal: the launch is cancelled — no session, the idea stays pending", async () => {
+    // Arrange
+    const worktree = await root()
+    const spy = fakeSession("ses_bg_1")
+    const list = build(worktree, spy)
+    const idea = store.add(worktree, "не запускать")
+
+    // Act — вызывающий шаг прерван ещё до вызова тула
+    const out = text(await tool(list, "idea_start").execute({ id: idea.id }, ctxWithSignal(AbortSignal.abort())))
+
+    // Assert — миссия не запускалась, стор не тронут
+    expect(out).toContain("отменён")
+    expect(spy.created.value).toBeUndefined()
+    expect(spy.prompted.value).toBeUndefined()
+    expect(spy.background.size).toBe(0)
+    expect(store.find(worktree, idea.id)).toEqual(idea)
+  })
+
+  test("live signal: launched exactly as without the signal", async () => {
+    const worktree = await root()
+    const spy = fakeSession("ses_bg_1")
+    const idea = store.add(worktree, "запустить")
+
+    const out = text(
+      await tool(build(worktree, spy), "idea_start").execute({ id: idea.id }, ctxWithSignal(new AbortController().signal)),
+    )
+
+    expect(out).toContain("Запущено в фон")
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    expect(spy.created.value).toBeDefined()
+  })
+
+  test("no signal in the context (host < 2.6.0): launched exactly as before", async () => {
+    const worktree = await root()
+    const spy = fakeSession("ses_bg_1")
+    const idea = store.add(worktree, "запустить")
+
+    const out = text(await tool(build(worktree, spy), "idea_start").execute({ id: idea.id }, ctxWithSignal(undefined)))
+
+    expect(out).toContain("Запущено в фон")
+    expect(store.find(worktree, idea.id)?.status).toBe("in_progress")
+    expect(spy.created.value).toBeDefined()
+  })
+})
+
 describe("argument guard", () => {
   const names = ["idea_add", "idea_list", "idea_update", "idea_start"] as const
 

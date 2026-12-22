@@ -203,6 +203,10 @@ when the backlog is longer, the tool shows the first `limit` rows and ends with
 a footer saying how many ideas are left out, instead of letting the host cut
 the table in the middle.
 
+Since 0.10.0 `idea_start` honours the abort signal of the calling step
+(opencode 2.6.0+): if the step is already cancelled, the tool answers that the
+launch was cancelled and leaves the idea untouched.
+
 ### Status lifecycle
 
 Statuses are set by the plugin — its commands, pickers and session events — never by the agent:
